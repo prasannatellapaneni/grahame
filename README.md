@@ -51,6 +51,24 @@ expected yearly EPS growth in %, 4.4 is the Aaa bond yield when Graham wrote it,
   There's a stage filter, a table column (hover a cell to see the three cash flows) and a
   chart of median price ÷ Graham number per stage (click a bar to filter). Companies
   without a US-GAAP cash-flow statement (mostly foreign filers) are **Unclassified**.
+- **Score** (0–9) is the number of these checks a stock passes, mostly Graham's
+  defensive-investor criteria. The table sorts by it by default (ties ranked by margin of
+  safety), and there's a **minimum score** filter. Hover over a score, or click a row, to
+  see which checks passed. The checks are the `CHECKS` list in `index.html`; edit it to
+  change them.
+  1. Price below Graham number
+  2. Price below Graham value
+  3. P/E ≤ 15
+  4. P/B ≤ 1.5
+  5. EPS growth ≥ 3%/yr (Graham asked for +⅓ over 10 years)
+  6. Positive EPS in every fiscal year on file, with 5+ years on file
+  7. Positive operating cash flow
+  8. Growth or Mature lifecycle stage
+  9. Market cap ≥ $2B
+
+  Rows flagged **check**, or with no price, get no score. Banks and insurers tend to
+  score high because they trade near book value. Use the sector filter to compare like
+  with like.
 - **Bonds are excluded.** Exchange-traded notes, debentures and bonds are dropped:
   any name with one of those words plus a coupon (`%`) or a maturity (`due`), e.g.
   *"… 7.75% Notes due 2028"*. They share the issuer's CIK, so they would otherwise get

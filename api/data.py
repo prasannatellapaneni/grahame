@@ -380,15 +380,18 @@ def load_fundamentals(today: date):
 
     eps_out = {}
     growth_out = {}  # cik -> (g %, years), from the same EPS tag as eps_out
+    stability_out = {}  # cik -> (fiscal years reported, years with EPS > 0)
     for cik, by_tag in eps.items():
         for tag in EPS_TAGS:  # diluted first
             if tag in by_tag:
-                res = ttm_from_facts(by_tag[tag]["annual"], by_tag[tag]["quarterly"])
+                annuals = by_tag[tag]["annual"]
+                res = ttm_from_facts(annuals, by_tag[tag]["quarterly"])
                 if res:
                     eps_out[cik] = res
-                    g = eps_growth(by_tag[tag]["annual"])
+                    g = eps_growth(annuals)
                     if g:
                         growth_out[cik] = g
+                    stability_out[cik] = (len(annuals), sum(1 for f in annuals if f["val"] > 0))
                     break
 
     eq_out = {}
@@ -404,7 +407,7 @@ def load_fundamentals(today: date):
         if res:
             stage_out[cik] = res
 
-    return eps_out, growth_out, eq_out, shares, stage_out, plan, errors
+    return eps_out, growth_out, stability_out, eq_out, shares, stage_out, plan, errors
 
 
 # --------------------------------------------------------------------------- #
@@ -483,7 +486,7 @@ def build_dataset(today: date | None = None):
         except Exception as e:
             quotes = []
             warnings.append(f"Nasdaq quotes unavailable ({str(e)[:120]}); showing SEC-listed Nasdaq companies without prices.")
-        eps, growth, equity, shares_dei, stages, plan, frame_errors = f_fun.result()
+        eps, growth, stability, equity, shares_dei, stages, plan, frame_errors = f_fun.result()
         try:
             aaa, aaa_date, aaa_source = f_aaa.result()
         except Exception as e:
@@ -541,6 +544,7 @@ def build_dataset(today: date | None = None):
         mos_v = (value - price) / value if (value and price) else None
 
         st = stages.get(cik)  # (stage, end, op, inv, fin)
+        stab = stability.get(cik)  # (years, years with EPS > 0)
 
         # Flag obviously broken combinations (share-class or unit mismatches).
         flag = None
@@ -558,6 +562,7 @@ def build_dataset(today: date | None = None):
                 "graham": r(graham), "mos": r(mos, 4),
                 "growth": r(g, 2), "growthRaw": r(g_raw[0], 2) if g_raw else None,
                 "growthYears": r(g_raw[1], 1) if g_raw else None,
+                "epsYears": stab[0] if stab else None, "epsYearsPos": stab[1] if stab else None,
                 "value": r(value), "mosValue": r(mos_v, 4),
                 "stage": st[0] if st else None, "stageEnd": st[1].isoformat() if st else None,
                 "cfo": r(st[2], 0) if st else None, "cfi": r(st[3], 0) if st else None,

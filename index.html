@@ -128,6 +128,14 @@
         <option value="2e9">≥ $2B</option>
         <option value="1e10">≥ $10B</option>
       </select>
+      <select id="minScore" title="Score = number of Graham checks passed (hover a score in the table)">
+        <option value="0">Any score</option>
+        <option value="5">Score ≥ 5</option>
+        <option value="6">Score ≥ 6</option>
+        <option value="7">Score ≥ 7</option>
+        <option value="8">Score ≥ 8</option>
+        <option value="9">Score 9 (all checks)</option>
+      </select>
       <label><input type="checkbox" id="onlyG" checked> Has a Graham number</label>
       <label><input type="checkbox" id="onlyBelow"> Only below Graham number</label>
       <label><input type="checkbox" id="onlyBelowV"> Only below Graham value</label>
@@ -162,7 +170,7 @@
     <section class="card">
       <div style="display:flex;justify-content:space-between;align-items:baseline;gap:10px;flex-wrap:wrap">
         <h2>All stocks</h2>
-        <span><span class="sub">Click a row to load it into the calculator · </span><button id="csv">Download CSV</button></span>
+        <span><span class="sub">Click a row to load it into the calculator · </span><button id="best" title="Sort by score (Graham checks passed), then margin of safety">★ Best first</button> <button id="csv">Download CSV</button></span>
       </div>
       <div class="tablewrap"><table>
         <thead><tr id="thead"></tr></thead>
@@ -184,12 +192,30 @@ const money = v => v == null ? '–' : v >= 1e12 ? '$' + (v / 1e12).toFixed(2) +
 const median = a => { if (!a.length) return null; const s = [...a].sort((x, y) => x - y), m = s.length >> 1; return s.length % 2 ? s[m] : (s[m - 1] + s[m]) / 2; };
 
 const STAGES = ['Introduction', 'Growth', 'Mature', 'Shake-out', 'Decline'];
+// Score = how many of these Graham-style checks a stock passes. Most come from
+// Graham's defensive-investor criteria in The Intelligent Investor; edit freely.
+const CHECKS = [
+  ['Price below Graham number', s => s.mos > 0],
+  ['Price below Graham value', s => s.mosValue > 0],
+  ['P/E ≤ 15', s => s.pe != null && s.pe <= 15],
+  ['P/B ≤ 1.5', s => s.pb != null && s.pb <= 1.5],
+  ['EPS growth ≥ 3%/yr (Graham: +⅓ over 10 years)', s => s.growthRaw != null && s.growthRaw >= 3],
+  ['Profitable every fiscal year on file (5+ years)', s => s.epsYears >= 5 && s.epsYearsPos === s.epsYears],
+  ['Positive operating cash flow', s => s.cfo > 0],
+  ['Growth or Mature lifecycle stage', s => s.stage === 'Growth' || s.stage === 'Mature'],
+  ['Market cap ≥ $2B (Graham: adequate size)', s => s.mcap >= 2e9],
+];
+function scoreStock(s) {
+  s.checks = CHECKS.map(([, test]) => !!test(s));
+  s.score = s.flag || !s.price ? null : s.checks.filter(Boolean).length;  // no score for suspect or unpriced rows
+}
+const checkList = s => CHECKS.map(([label], i) => (s.checks[i] ? '✓ ' : '✗ ') + label).join('\n');
 const cashFmt = v => v == null ? '–' : (v < 0 ? '−' : '+') + money(Math.abs(v));
-let ALL = [], VIEW = [], sortKey = 'mos', sortDir = -1, page = 0;
+let ALL = [], VIEW = [], sortKey = 'score', sortDir = -1, page = 0;
 const PAGE = 50, charts = {};
 
 const COLS = [
-  ['t', 'Ticker', 'l'], ['n', 'Name', 'l name'], ['sector', 'Sector', 'l'], ['stage', 'Stage', 'l'], ['price', 'Price'],
+  ['t', 'Ticker', 'l'], ['n', 'Name', 'l name'], ['sector', 'Sector', 'l'], ['stage', 'Stage', 'l'], ['score', 'Score'], ['price', 'Price'],
   ['eps', 'EPS'], ['bvps', 'BVPS'], ['graham', 'Graham #'], ['mos', 'MoS vs Graham #'],
   ['growth', 'EPS growth'], ['value', 'Graham value'], ['mosValue', 'MoS vs value'], ['pe', 'P/E'], ['pb', 'P/B'], ['mcap', 'Mkt cap'],
 ];
@@ -238,19 +264,27 @@ function loadIntoCalc(s) {
   extra.className = 'sub'; extra.style.marginTop = '6px';
   extra.textContent = `${s.n} · EPS ${s.epsBasis || ''} to ${s.epsEnd || '–'} · book value at ${s.eqEnd || '–'} · ${growthNote}`;
   $('calcOut').appendChild(extra);
+  if (s.score != null) {
+    const sc = document.createElement('div');
+    sc.className = 'part';
+    sc.innerHTML = `<div class="sub">Score</div><div class="big">${s.score}/${CHECKS.length}</div>` +
+      CHECKS.map(([label], i) => `<div class="${s.checks[i] ? 'pos' : 'muted'}">${s.checks[i] ? '✓' : '✗'} ${label}</div>`).join('');
+    $('calcOut').appendChild(sc);
+  }
   window.scrollTo({ top: 0, behavior: 'smooth' });
 }
 $('lookup').addEventListener('change', () => loadIntoCalc(ALL.find(s => s.t.toUpperCase() === $('lookup').value.trim().toUpperCase())));
 
 // ---------- filtering ----------
 function applyFilters() {
-  const q = $('q').value.trim().toLowerCase(), sec = $('sector').value, stage = $('stage').value, mc = +$('mcap').value;
+  const q = $('q').value.trim().toLowerCase(), sec = $('sector').value, stage = $('stage').value, mc = +$('mcap').value, minScore = +$('minScore').value;
   const onlyG = $('onlyG').checked, below = $('onlyBelow').checked, belowV = $('onlyBelowV').checked, def = $('defensive').checked, hide = $('hideFlag').checked;
   VIEW = ALL.filter(s =>
     (!q || s.t.toLowerCase().includes(q) || (s.n || '').toLowerCase().includes(q)) &&
     (!sec || s.sector === sec) &&
     (!stage || (stage === 'none' ? !s.stage : s.stage === stage)) &&
     (!mc || (s.mcap || 0) >= mc) &&
+    (!minScore || (s.score ?? -1) >= minScore) &&
     (!onlyG || s.graham) &&
     (!below || (s.graham && s.price && s.price < s.graham)) &&
     (!belowV || (s.value && s.price && s.price < s.value)) &&
@@ -260,7 +294,7 @@ function applyFilters() {
   page = 0;
   renderTable(); renderCharts();
 }
-['q', 'sector', 'stage', 'mcap', 'onlyG', 'onlyBelow', 'onlyBelowV', 'defensive', 'hideFlag'].forEach(id => $(id).addEventListener('input', applyFilters));
+['q', 'sector', 'stage', 'mcap', 'minScore', 'onlyG', 'onlyBelow', 'onlyBelowV', 'defensive', 'hideFlag'].forEach(id => $(id).addEventListener('input', applyFilters));
 
 // ---------- table ----------
 $('thead').innerHTML = COLS.map(([k, label, cls]) => `<th class="${cls || ''}" data-k="${k}">${label}</th>`).join('');
@@ -268,8 +302,12 @@ $('thead').addEventListener('click', e => {
   const k = e.target.dataset.k; if (!k) return;
   sortDir = sortKey === k ? -sortDir : (['t', 'n', 'sector', 'stage'].includes(k) ? 1 : -1); sortKey = k; page = 0; renderTable();
 });
-// stages sort in lifecycle order, not alphabetically
-const sortVal = (s, k) => k === 'stage' ? (s.stage ? STAGES.indexOf(s.stage) : null) : s[k];
+// stages sort in lifecycle order, not alphabetically; equal scores are ranked by
+// margin of safety vs the Graham number (adds 0–0.67, so it never jumps a score)
+const sortVal = (s, k) =>
+  k === 'stage' ? (s.stage ? STAGES.indexOf(s.stage) : null) :
+  k === 'score' ? (s.score == null ? null : s.score + (Math.max(-1, Math.min(1, s.mos ?? -1)) + 1) / 3) :
+  s[k];
 function renderTable() {
   const rows = [...VIEW].sort((a, b) => {
     const x = sortVal(a, sortKey), y = sortVal(b, sortKey);
@@ -286,6 +324,7 @@ function renderTable() {
       <td class="l name" title="${(s.n || '').replace(/"/g, '')}">${s.n || ''}</td>
       <td class="l muted">${s.sector || ''}</td>
       <td class="l" title="${s.stage ? `Fiscal year to ${s.stageEnd}: operating ${cashFmt(s.cfo)}, investing ${cashFmt(s.cfi)}, financing ${cashFmt(s.cff)}` : 'No US-GAAP cash-flow statement found'}">${s.stage || '<span class="muted">–</span>'}</td>
+      <td title="${s.score == null ? 'Not scored (no price, or suspect data)' : checkList(s)}" class="${s.score >= 7 ? 'pos' : ''}">${s.score == null ? '–' : `<b>${s.score}</b>/${CHECKS.length}`}</td>
       <td>${fmt(s.price)}</td>
       <td>${fmt(s.eps)}${s.epsBasis === 'FY' ? '<span class="tag" title="Latest fiscal year; trailing-twelve-month figure not available">FY</span>' : ''}</td>
       <td>${fmt(s.bvps)}</td>
@@ -298,10 +337,11 @@ function renderTable() {
     </tr>`).join('') || `<tr><td colspan="${COLS.length}" class="l muted">No stocks match these filters.</td></tr>`;
 }
 $('tbody').addEventListener('click', e => { const tr = e.target.closest('tr'); if (tr?.dataset.t) loadIntoCalc(ALL.find(s => s.t === tr.dataset.t)); });
+$('best').onclick = () => { sortKey = 'score'; sortDir = -1; page = 0; renderTable(); };
 $('prev').onclick = () => { if (page > 0) { page--; renderTable(); } };
 $('next').onclick = () => { if ((page + 1) * PAGE < VIEW.length) { page++; renderTable(); } };
 $('csv').onclick = () => {
-  const keys = ['t', 'n', 'sector', 'industry', 'price', 'eps', 'epsBasis', 'epsEnd', 'bvps', 'eqEnd', 'graham', 'mos', 'growth', 'growthRaw', 'growthYears', 'value', 'mosValue', 'stage', 'stageEnd', 'cfo', 'cfi', 'cff', 'pe', 'pb', 'mcap', 'flag'];
+  const keys = ['t', 'n', 'sector', 'industry', 'score', 'price', 'eps', 'epsBasis', 'epsEnd', 'bvps', 'eqEnd', 'graham', 'mos', 'growth', 'growthRaw', 'growthYears', 'value', 'mosValue', 'stage', 'stageEnd', 'cfo', 'cfi', 'cff', 'pe', 'pb', 'mcap', 'flag'];
   const esc = v => v == null ? '' : /[",\n]/.test(String(v)) ? `"${String(v).replace(/"/g, '""')}"` : v;
   const blob = new Blob([[keys.join(','), ...VIEW.map(s => keys.map(k => esc(s[k])).join(','))].join('\n')], { type: 'text/csv' });
   const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = 'graham_nasdaq.csv'; a.click();
@@ -443,11 +483,12 @@ function renderKpis(d) {
 fetch('/api/data').then(r => r.json()).then(d => {
   if (d.error) throw new Error(d.error);
   ALL = d.stocks;
+  ALL.forEach(scoreStock);
   $('meta').textContent = `Nasdaq-listed stocks · data built ${new Date(d.generated).toLocaleString()} · quotes delayed`;
   $('warnings').innerHTML = (d.warnings || []).map(w => `<div class="warn">${w}</div>`).join('');
   [...new Set(ALL.map(s => s.sector))].sort().forEach(s => $('sector').insertAdjacentHTML('beforeend', `<option>${s}</option>`));
   $('tickers').innerHTML = ALL.filter(s => s.graham).map(s => `<option value="${s.t}">${s.n}</option>`).join('');
-  $('foot').innerHTML = `Sources: ${d.sources.quotes}; ${d.sources.fundamentals}; ${d.sources.tickers}. EPS is trailing twelve months where quarterly filings allow it, otherwise the latest fiscal year (marked FY). Book value per share = latest reported stockholders' equity ÷ shares implied by market cap. Graham value uses Graham's revised formula EPS × (8.5 + 2g) × 4.4 ÷ Y, where g is the historical EPS growth rate (compound, about 5 years of annual filings, capped to 0–15%) and Y is the Aaa corporate bond yield (${d.sources.aaaYield}). Past growth is only a stand-in for the future growth Graham intended. Lifecycle stage follows Dickinson (2011), using the signs of operating, investing and financing cash flow in the latest fiscal year. Foreign filers that report under IFRS (20-F/40-F) have no US-GAAP figures and show no Graham number. For research only. Not investment advice.`;
+  $('foot').innerHTML = `Sources: ${d.sources.quotes}; ${d.sources.fundamentals}; ${d.sources.tickers}. EPS is trailing twelve months where quarterly filings allow it, otherwise the latest fiscal year (marked FY). Book value per share = latest reported stockholders' equity ÷ shares implied by market cap. Graham value uses Graham's revised formula EPS × (8.5 + 2g) × 4.4 ÷ Y, where g is the historical EPS growth rate (compound, about 5 years of annual filings, capped to 0–15%) and Y is the Aaa corporate bond yield (${d.sources.aaaYield}). Past growth is only a stand-in for the future growth Graham intended. Lifecycle stage follows Dickinson (2011), using the signs of operating, investing and financing cash flow in the latest fiscal year. Score = how many of ${CHECKS.length} Graham-style checks a stock passes (hover a score to see them); ties are ranked by margin of safety. Foreign filers that report under IFRS (20-F/40-F) have no US-GAAP figures and show no Graham number. For research only. Not investment advice.`;
   renderKpis(d);
   if (d.aaaYield?.value) $('cY').value = d.aaaYield.value;
   $('loading').hidden = true; $('app').hidden = false;
