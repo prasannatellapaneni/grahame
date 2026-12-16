@@ -26,6 +26,7 @@ import gzip
 import json
 import math
 import os
+import re
 import statistics
 import time
 import urllib.error
@@ -61,6 +62,44 @@ GRAHAM_BASE_YIELD = 4.4  # Aaa yield when Graham published the revised formula
 GROWTH_MIN, GROWTH_MAX = 0.0, 15.0
 GROWTH_YEARS = 5  # target lookback for the EPS CAGR
 AAA_YIELD_ENV = os.environ.get("AAA_YIELD")  # e.g. "5.3" to skip the FRED lookup
+
+# Exchange-traded debt ("baby bonds"), e.g. "Gladstone Capital Corp 7.75% Notes due 2028".
+# These share the issuer's CIK, so they would inherit its EPS and book value and get
+# a meaningless Graham number. Requires a debt word plus a coupon (%) or maturity (due).
+DEBT_WORD = re.compile(r"\b(notes?|debentures?|bonds?)\b", re.I)
+DEBT_TERMS = re.compile(r"\d%|\bdue\b", re.I)
+
+
+# Depositary shares: preferred depositary shares and ADRs/ADSs. One depositary share
+# is a fraction or multiple of an underlying share, so per-share EPS and book value
+# don't line up with its price. "ADS"/"ADR" must stand alone (not "ADS-TEC Energy").
+DEPOSITARY = re.compile(r"\bdeposit[ao]ry\b|(?<![\w-])AD[RS]s?(?![\w-])", re.I)
+
+
+# Nasdaq's 5th-letter ticker suffixes for non-common securities: G/H/I convertible debt,
+# M/N/O/P preferred, R rights, U units, V when-issued, W warrants, Y ADR, Z misc.
+# A and B (share classes) and L (used for share classes, e.g. GOOGL) are kept.
+NON_COMMON_SUFFIX = set("GHIMNOPRUVWYZ")
+
+
+def is_sibling_security(ticker: str, tickers: dict) -> bool:
+    """
+    True for a 5-letter ticker with a non-common suffix whose 4-letter root is listed
+    by the same company, e.g. GOOGM / GOOGN next to GOOG. Catches issues whose names
+    don't say what they are (and the SEC fallback list, where every name is the issuer's).
+    """
+    t = norm_ticker(ticker)
+    if len(t) != 5 or t[4] not in NON_COMMON_SUFFIX:
+        return False
+    me, root = tickers.get(t), tickers.get(t[:4])
+    return bool(me and root and me["cik"] == root["cik"])
+
+
+def is_excluded(name: str) -> bool:
+    """True for listings that aren't common stock: exchange-traded debt and depositary shares."""
+    if DEBT_WORD.search(name) and DEBT_TERMS.search(name):
+        return True
+    return bool(DEPOSITARY.search(name))
 
 EPS_TAGS = ["EarningsPerShareDiluted", "EarningsPerShareBasic"]
 EQUITY_TAGS = [
@@ -347,6 +386,8 @@ def load_nasdaq():
     rows = ((data or {}).get("data") or {}).get("rows") or []
     out = []
     for row in rows:
+        if is_excluded(row.get("name") or ""):
+            continue
         out.append(
             {
                 "t": row.get("symbol", "").strip(),
@@ -401,6 +442,7 @@ def build_dataset(today: date | None = None):
              "sector": "Unclassified", "industry": "", "country": ""}
             for t, v in tickers.items() if v["exchange"] == "Nasdaq"
         ]
+    quotes = [q for q in quotes if not is_sibling_security(q["t"], tickers)]
 
     stocks = []
     for q in quotes:

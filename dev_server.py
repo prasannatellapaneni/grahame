@@ -48,6 +48,14 @@ def install_mock():
                  "marketCap": f"{c['price'] * c['shares']:.2f}", "volume": str(rnd.randint(10_000, 50_000_000)),
                  "sector": c["sector"], "industry": "Mock industry", "country": "United States"}
                 for c in cos]
+        # exchange-traded notes and depositary shares, which load_nasdaq should drop
+        rows += [{"symbol": c["t"] + "L", "name": f"{c['t'].title()} Holdings Inc. {kind}",
+                  "lastsale": "$24.80", "pctchange": "0.10%", "marketCap": "", "volume": "12000",
+                  "sector": c["sector"], "industry": "Mock industry", "country": "United States"}
+                 for c, kind in zip(cos, ["7.75% Notes due 2028", "6.50% Senior Notes due 2029",
+                                          "5.875% Fixed-to-Floating Rate Subordinated Debentures due 2031",
+                                          "Depositary Shares, each representing a 1/40th interest in a share of 7.00% Series A Preferred Stock",
+                                          "American Depositary Shares"])]
         return {"data": {"rows": rows}}
 
     def sec_json(url):

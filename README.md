@@ -36,6 +36,21 @@ expected yearly EPS growth in %, 4.4 is the Aaa bond yield when Graham wrote it,
 - **EPS** is trailing twelve months (latest fiscal year + quarters since − same quarters
   a year earlier), using diluted EPS and falling back to basic. If the quarters
   aren't all there, it uses the latest fiscal year and the table marks it **FY**.
+- **Bonds are excluded.** Exchange-traded notes, debentures and bonds are dropped:
+  any name with one of those words plus a coupon (`%`) or a maturity (`due`), e.g.
+  *"… 7.75% Notes due 2028"*. They share the issuer's CIK, so they would otherwise get
+  the issuer's EPS and book value and a meaningless Graham number.
+- **Depositary shares are excluded** for the same reason: preferred depositary shares
+  and ADRs/ADSs ("Depositary/Depository Shares", or a standalone "ADS"/"ADR" in the
+  name). One depositary share is a fraction or multiple of an underlying share, so
+  its price doesn't line up with per-share EPS and book value.
+- **Other issues of the same company are excluded by ticker.** A 5-letter ticker is dropped
+  when its 4-letter root is listed by the same SEC filer (same CIK) and its 5th letter is
+  a Nasdaq non-common suffix: G/H/I convertible debt, M/N/O/P preferred, R rights,
+  U units, V when-issued, W warrants, Y ADR, Z misc. This catches GOOGM/GOOGN
+  (Alphabet), METAM (Meta) and TMUSI (T-Mobile), whose names don't always say they're
+  debt, while keeping share classes like GOOG/GOOGL. On the current SEC list this
+  removes about 720 of about 4,330 Nasdaq tickers, mostly SPAC warrants and units.
 - **BVPS** = latest reported stockholders' equity (parent) ÷ shares implied by
   market cap / price.
 - **g** = compound annual growth of fiscal-year EPS, from the year closest to 5 years
