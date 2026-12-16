@@ -1,0 +1,425 @@
+"""
+Graham Number screener: data endpoint (Vercel Python serverless function).
+
+GET /api/data  ->  JSON with every Nasdaq-listed stock, its price, EPS, book value
+per share and Graham number.
+
+Public data sources (no API keys needed):
+  * Nasdaq stock screener API   - prices, market cap, sector, industry (one call)
+  * SEC EDGAR company_tickers    - ticker -> CIK map
+  * SEC EDGAR XBRL "frames" API  - EPS and stockholders' equity for every filer,
+                                   one call per concept per period
+
+Graham number = sqrt(22.5 x EPS x BVPS), defined only when EPS > 0 and BVPS > 0.
+
+Only the Python standard library is used, so no requirements.txt is needed.
+The response is cached on Vercel's CDN (s-maxage), so the slow build runs at
+most a few times a day; no database is required.
+"""
+
+from __future__ import annotations
+
+import gzip
+import json
+import math
+import os
+import statistics
+import time
+import urllib.error
+import urllib.request
+from concurrent.futures import ThreadPoolExecutor
+from datetime import date, datetime, timedelta, timezone
+from http.server import BaseHTTPRequestHandler
+from urllib.parse import parse_qs, urlparse
+
+# SEC asks every client to identify itself with a name and contact e-mail.
+# Set SEC_USER_AGENT in Vercel -> Project -> Settings -> Environment Variables.
+SEC_UA = os.environ.get("SEC_USER_AGENT", "GrahamScreener admin@example.com")
+BROWSER_UA = (
+    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+    "(KHTML, like Gecko) Chrome/131.0 Safari/537.36"
+)
+CACHE_SECONDS = int(os.environ.get("CACHE_SECONDS", "43200"))  # 12 h on the CDN
+TIMEOUT = 25
+
+NASDAQ_URL = (
+    "https://api.nasdaq.com/api/screener/stocks"
+    "?tableonly=true&limit=10000&offset=0&download=true&exchange=nasdaq"
+)
+SEC_TICKERS_URL = "https://www.sec.gov/files/company_tickers_exchange.json"
+FRAME_URL = "https://data.sec.gov/api/xbrl/frames/{tax}/{tag}/{unit}/{period}.json"
+
+EPS_TAGS = ["EarningsPerShareDiluted", "EarningsPerShareBasic"]
+EQUITY_TAGS = [
+    "StockholdersEquity",
+    "StockholdersEquityIncludingPortionAttributableToNoncontrollingInterest",
+]
+
+
+# --------------------------------------------------------------------------- #
+# HTTP helpers
+# --------------------------------------------------------------------------- #
+def http_json(url: str, headers: dict, retries: int = 2):
+    """GET a URL and parse JSON. Returns None on 404."""
+    hdrs = {"Accept-Encoding": "gzip", **headers}
+    last_err = None
+    for attempt in range(retries + 1):
+        try:
+            req = urllib.request.Request(url, headers=hdrs)
+            with urllib.request.urlopen(req, timeout=TIMEOUT) as resp:
+                raw = resp.read()
+                if resp.headers.get("Content-Encoding") == "gzip":
+                    raw = gzip.decompress(raw)
+                return json.loads(raw)
+        except urllib.error.HTTPError as e:
+            if e.code == 404:
+                return None
+            last_err = e
+            if e.code in (429, 503):
+                time.sleep(1.5 * (attempt + 1))
+                continue
+            break
+        except Exception as e:  # timeouts, resets
+            last_err = e
+            time.sleep(0.5 * (attempt + 1))
+    raise RuntimeError(f"{url}: {last_err}")
+
+
+def sec_json(url: str):
+    return http_json(url, {"User-Agent": SEC_UA, "Accept": "application/json"})
+
+
+def nasdaq_json(url: str):
+    return http_json(
+        url,
+        {
+            "User-Agent": BROWSER_UA,
+            "Accept": "application/json, text/plain, */*",
+            "Accept-Language": "en-US,en;q=0.9",
+            "Origin": "https://www.nasdaq.com",
+            "Referer": "https://www.nasdaq.com/",
+        },
+    )
+
+
+# --------------------------------------------------------------------------- #
+# Parsing helpers
+# --------------------------------------------------------------------------- #
+def num(s):
+    """'$1,234.50' / '-0.5%' / '' -> float | None"""
+    if s is None:
+        return None
+    if isinstance(s, (int, float)):
+        return float(s)
+    s = str(s).replace("$", "").replace(",", "").replace("%", "").strip()
+    if s in ("", "NA", "N/A", "--"):
+        return None
+    try:
+        return float(s)
+    except ValueError:
+        return None
+
+
+def norm_ticker(t: str) -> str:
+    return t.strip().upper().replace("/", "-").replace(".", "-")
+
+
+def parse_date(s):
+    return datetime.strptime(s, "%Y-%m-%d").date() if s else None
+
+
+def r(x, nd=2):
+    return None if x is None or not math.isfinite(x) else round(x, nd)
+
+
+# --------------------------------------------------------------------------- #
+# Period selection
+# --------------------------------------------------------------------------- #
+def recent_quarters(today: date, n: int):
+    """Last n completed calendar quarters, newest first, as (year, q)."""
+    y, q = today.year, (today.month - 1) // 3  # q = current quarter - 1
+    if q == 0:
+        y, q = y - 1, 4
+    out = []
+    for _ in range(n):
+        out.append((y, q))
+        q -= 1
+        if q == 0:
+            y, q = y - 1, 4
+    return out
+
+
+def frame_plan(today: date):
+    quarters = recent_quarters(today, 10)
+    years = [today.year, today.year - 1, today.year - 2]
+    return {
+        "annual": [f"CY{y}" for y in years],
+        "quarterly": [f"CY{y}Q{q}" for y, q in quarters],
+        "instant": [f"CY{y}Q{q}I" for y, q in quarters[:4]],
+    }
+
+
+# --------------------------------------------------------------------------- #
+# Fundamentals from SEC frames
+# --------------------------------------------------------------------------- #
+def fetch_frame(tax, tag, unit, period):
+    data = sec_json(FRAME_URL.format(tax=tax, tag=tag, unit=unit, period=period))
+    return period, (data or {}).get("data", [])
+
+
+def ttm_from_facts(annuals, quarters):
+    """
+    annuals / quarters: lists of dicts with start, end (date) and val.
+    TTM = latest fiscal year + quarters reported after it - same quarters a year
+    earlier. Falls back to the fiscal-year figure when quarters are incomplete.
+    Returns (value, basis, period_end) or None.
+    """
+    if not annuals:
+        return None
+    a = max(annuals, key=lambda f: f["end"])
+    after = [q for q in quarters if q["start"] >= a["end"] - timedelta(days=7)]
+    if not after:
+        return a["val"], "FY", a["end"]
+    total = a["val"]
+    for q in after:
+        target = q["end"] - timedelta(days=364)
+        prior = [p for p in quarters if abs((p["end"] - target).days) <= 12]
+        if not prior:
+            return a["val"], "FY", a["end"]
+        total += q["val"] - prior[0]["val"]
+    return total, "TTM", max(q["end"] for q in after)
+
+
+def load_fundamentals(today: date):
+    plan = frame_plan(today)
+    jobs = []
+    for tag in EPS_TAGS:
+        for p in plan["annual"] + plan["quarterly"]:
+            jobs.append(("eps", tag, "us-gaap", tag, "USD-per-shares", p))
+    for tag in EQUITY_TAGS:
+        for p in plan["instant"]:
+            jobs.append(("eq", tag, "us-gaap", tag, "USD", p))
+    for p in plan["instant"]:
+        jobs.append(("sh", "shares", "dei", "EntityCommonStockSharesOutstanding", "shares", p))
+
+    results = {}
+    errors = []
+
+    def run(job):
+        kind, key, tax, tag, unit, p = job
+        try:
+            return job, fetch_frame(tax, tag, unit, p)[1]
+        except Exception as e:
+            errors.append(str(e)[:200])
+            return job, []
+
+    # SEC fair-access limit is 10 requests/second; 6 workers stays well under it.
+    with ThreadPoolExecutor(max_workers=6) as ex:
+        for job, rows in ex.map(run, jobs):
+            results[job] = rows
+
+    # eps facts: cik -> tag -> {"annual": [...], "quarterly": [...]}
+    eps = {}
+    equity = {}  # cik -> tag -> (end, val)
+    shares = {}  # cik -> (end, val)
+    for (kind, key, tax, tag, unit, p), rows in results.items():
+        for row in rows:
+            cik = int(row["cik"])
+            if kind == "eps":
+                f = {"start": parse_date(row.get("start")), "end": parse_date(row["end"]), "val": float(row["val"])}
+                if f["start"] is None:
+                    continue
+                bucket = "quarterly" if "Q" in p else "annual"
+                eps.setdefault(cik, {}).setdefault(key, {"annual": [], "quarterly": []})[bucket].append(f)
+            elif kind == "eq":
+                end = parse_date(row["end"])
+                cur = equity.setdefault(cik, {}).get(key)
+                if cur is None or end > cur[0]:
+                    equity[cik][key] = (end, float(row["val"]))
+            else:
+                end = parse_date(row["end"])
+                cur = shares.get(cik)
+                if cur is None or end > cur[0]:
+                    shares[cik] = (end, float(row["val"]))
+
+    eps_out = {}
+    for cik, by_tag in eps.items():
+        for tag in EPS_TAGS:  # diluted first
+            if tag in by_tag:
+                res = ttm_from_facts(by_tag[tag]["annual"], by_tag[tag]["quarterly"])
+                if res:
+                    eps_out[cik] = res
+                    break
+
+    eq_out = {}
+    for cik, by_tag in equity.items():
+        for tag in EQUITY_TAGS:
+            if tag in by_tag:
+                eq_out[cik] = by_tag[tag]
+                break
+
+    return eps_out, eq_out, shares, plan, errors
+
+
+# --------------------------------------------------------------------------- #
+# Universe and prices
+# --------------------------------------------------------------------------- #
+def load_sec_tickers():
+    data = sec_json(SEC_TICKERS_URL)
+    fields = data["fields"]
+    i_cik, i_name, i_t, i_ex = (fields.index(k) for k in ("cik", "name", "ticker", "exchange"))
+    m = {}
+    for row in data["data"]:
+        m[norm_ticker(row[i_t])] = {"cik": int(row[i_cik]), "name": row[i_name], "exchange": row[i_ex]}
+    return m
+
+
+def load_nasdaq():
+    data = nasdaq_json(NASDAQ_URL)
+    rows = ((data or {}).get("data") or {}).get("rows") or []
+    out = []
+    for row in rows:
+        out.append(
+            {
+                "t": row.get("symbol", "").strip(),
+                "n": (row.get("name") or "").strip(),
+                "price": num(row.get("lastsale")),
+                "chgPct": num(row.get("pctchange")),
+                "mcap": num(row.get("marketCap")),
+                "vol": num(row.get("volume")),
+                "sector": (row.get("sector") or "").strip() or "Unclassified",
+                "industry": (row.get("industry") or "").strip(),
+                "country": (row.get("country") or "").strip(),
+            }
+        )
+    return out
+
+
+# --------------------------------------------------------------------------- #
+# Build the dataset
+# --------------------------------------------------------------------------- #
+def build_dataset(today: date | None = None):
+    t0 = time.time()
+    today = today or datetime.now(timezone.utc).date()
+    warnings = []
+
+    with ThreadPoolExecutor(max_workers=3) as ex:
+        f_tick = ex.submit(load_sec_tickers)
+        f_nas = ex.submit(load_nasdaq)
+        f_fun = ex.submit(load_fundamentals, today)
+        tickers = f_tick.result()
+        try:
+            quotes = f_nas.result()
+        except Exception as e:
+            quotes = []
+            warnings.append(f"Nasdaq quotes unavailable ({str(e)[:120]}); showing SEC-listed Nasdaq companies without prices.")
+        eps, equity, shares_dei, plan, frame_errors = f_fun.result()
+
+    if frame_errors:
+        warnings.append(f"{len(frame_errors)} SEC frame request(s) failed; some fundamentals may be missing.")
+
+    if not quotes:  # fallback universe: SEC's list of Nasdaq tickers
+        quotes = [
+            {"t": t, "n": v["name"], "price": None, "chgPct": None, "mcap": None, "vol": None,
+             "sector": "Unclassified", "industry": "", "country": ""}
+            for t, v in tickers.items() if v["exchange"] == "Nasdaq"
+        ]
+
+    stocks = []
+    for q in quotes:
+        info = tickers.get(norm_ticker(q["t"]))
+        cik = info["cik"] if info else None
+        price, mcap = q["price"], q["mcap"]
+
+        # Shares: market cap / price (Nasdaq), else SEC cover-page share count.
+        shares = None
+        if price and mcap and price > 0 and mcap > 0:
+            shares = mcap / price
+        elif cik in shares_dei:
+            shares = shares_dei[cik][1]
+            if price and shares:
+                mcap = price * shares
+
+        e = eps.get(cik)
+        eq = equity.get(cik)
+        eps_v = e[0] if e else None
+        bvps = eq[1] / shares if (eq and shares) else None
+
+        graham = None
+        if eps_v is not None and bvps is not None and eps_v > 0 and bvps > 0:
+            graham = math.sqrt(22.5 * eps_v * bvps)
+
+        pe = price / eps_v if (price and eps_v and eps_v > 0) else None
+        pb = price / bvps if (price and bvps and bvps > 0) else None
+        mos = (graham - price) / graham if (graham and price) else None
+
+        # Flag obviously broken combinations (share-class or unit mismatches).
+        flag = None
+        if graham and price and (price / graham < 0.05 or price / graham > 50):
+            flag = "check"
+
+        stocks.append(
+            {
+                "t": q["t"], "n": q["n"], "cik": cik,
+                "sector": q["sector"], "industry": q["industry"], "country": q["country"],
+                "price": r(price), "chgPct": r(q["chgPct"]), "mcap": r(mcap, 0), "vol": q["vol"],
+                "eps": r(eps_v, 3), "epsBasis": e[1] if e else None,
+                "epsEnd": e[2].isoformat() if e else None,
+                "bvps": r(bvps, 3), "eqEnd": eq[0].isoformat() if eq else None,
+                "graham": r(graham), "mos": r(mos, 4),
+                "pe": r(pe), "pb": r(pb), "pexpb": r(pe * pb if (pe and pb) else None),
+                "flag": flag,
+            }
+        )
+
+    with_g = [s for s in stocks if s["graham"] and s["price"] and not s["flag"]]
+    below = [s for s in with_g if s["price"] < s["graham"]]
+    summary = {
+        "stocks": len(stocks),
+        "withPrice": sum(1 for s in stocks if s["price"]),
+        "withGraham": len(with_g),
+        "belowGraham": len(below),
+        "medianPriceToGraham": r(statistics.median([s["price"] / s["graham"] for s in with_g]), 3) if with_g else None,
+    }
+
+    return {
+        "generated": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+        "buildSeconds": round(time.time() - t0, 1),
+        "summary": summary,
+        "periods": plan,
+        "warnings": warnings,
+        "sources": {
+            "quotes": "Nasdaq stock screener (api.nasdaq.com), delayed",
+            "fundamentals": "SEC EDGAR XBRL frames (data.sec.gov): EPS (diluted, else basic), stockholders' equity",
+            "tickers": "SEC company_tickers_exchange.json",
+        },
+        "stocks": stocks,
+    }
+
+
+# --------------------------------------------------------------------------- #
+# Vercel entry point
+# --------------------------------------------------------------------------- #
+class handler(BaseHTTPRequestHandler):
+    def do_GET(self):
+        qs = parse_qs(urlparse(self.path).query)
+        try:
+            payload = build_dataset()
+            if "ticker" in qs:  # /api/data?ticker=AAPL  -> one stock
+                want = qs["ticker"][0].upper()
+                payload = next((s for s in payload["stocks"] if s["t"].upper() == want), {"error": "not found"})
+            body, status = json.dumps(payload, separators=(",", ":")).encode(), 200
+            cache = f"public, max-age=300, s-maxage={CACHE_SECONDS}, stale-while-revalidate=86400"
+        except Exception as e:
+            body, status = json.dumps({"error": str(e)[:500]}).encode(), 502
+            cache = "no-store"
+        self.send_response(status)
+        self.send_header("Content-Type", "application/json; charset=utf-8")
+        self.send_header("Cache-Control", cache)
+        self.send_header("Access-Control-Allow-Origin", "*")
+        self.end_headers()
+        self.wfile.write(body)
+
+
+if __name__ == "__main__":  # python api/data.py > data.json
+    print(json.dumps(build_dataset(), indent=1))

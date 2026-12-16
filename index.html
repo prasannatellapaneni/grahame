@@ -1,0 +1,395 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Graham Number Screener · Nasdaq</title>
+<script src="/vendor/chart.umd.min.js"></script>
+<style>
+  :root {
+    color-scheme: light;
+    --bg: #f6f6f4; --surface: #ffffff; --border: #e4e4e0;
+    --text: #191919; --text-2: #666666; --grid: #ececea;
+    --below: #257de0; --above: #a3a3a3; --above-fill: rgba(140,140,140,.35);
+    --below-fill: rgba(37,125,224,.75); --accent: #257de0; --neg: #c93a3b; --pos: #1b7a2e;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      color-scheme: dark;
+      --bg: #121212; --surface: #191919; --border: #2c2c2c;
+      --text: #efefef; --text-2: #9c9c9c; --grid: #2a2a2a;
+      --below: #338ced; --above: #6f6f6f; --above-fill: rgba(150,150,150,.30);
+      --below-fill: rgba(51,140,237,.80); --accent: #338ced; --neg: #eb6263; --pos: #3cc25a;
+    }
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; font: 14px/1.45 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; background: var(--bg); color: var(--text); }
+  header { padding: 22px 28px 8px; display: flex; flex-wrap: wrap; align-items: baseline; gap: 6px 18px; }
+  h1 { font-size: 22px; margin: 0; letter-spacing: -.01em; }
+  h2 { font-size: 14px; margin: 0 0 2px; font-weight: 600; }
+  .sub { color: var(--text-2); font-size: 13px; }
+  main { padding: 8px 28px 40px; max-width: 1500px; margin: 0 auto; }
+  .card { background: var(--surface); border: 1px solid var(--border); border-radius: 10px; padding: 16px 18px; }
+  .grid { display: grid; gap: 14px; }
+  .grid > * { min-width: 0; }
+  @media (max-width: 600px) { main { padding: 8px 12px 30px; } header { padding: 18px 12px 6px; } .tablewrap { max-height: none; } }
+  .kpis { grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); margin-bottom: 14px; }
+  .kpi .v { font-size: 26px; font-weight: 650; letter-spacing: -.02em; font-variant-numeric: tabular-nums; }
+  .kpi .l { color: var(--text-2); font-size: 12.5px; }
+  .top { grid-template-columns: minmax(300px, 380px) 1fr; margin-bottom: 14px; }
+  @media (max-width: 900px) { .top, .charts { grid-template-columns: minmax(0, 1fr) !important; } }
+  .calc label { display: block; font-size: 12px; color: var(--text-2); margin: 10px 0 4px; }
+  input, select, button { font: inherit; color: var(--text); background: var(--surface); border: 1px solid var(--border); border-radius: 7px; padding: 7px 9px; }
+  input[type=number], input[type=text] { width: 100%; }
+  input[type=checkbox] { width: auto; accent-color: var(--accent); }
+  button { cursor: pointer; } button:hover { border-color: var(--accent); }
+  .calc .row { display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 8px; }
+  .result { margin-top: 14px; padding: 12px; border-radius: 8px; background: var(--bg); }
+  .result .big { font-size: 28px; font-weight: 650; font-variant-numeric: tabular-nums; }
+  .formula { font-family: ui-monospace, Menlo, monospace; font-size: 12px; color: var(--text-2); }
+  .filters { display: flex; flex-wrap: wrap; gap: 10px 16px; align-items: center; margin-bottom: 14px; }
+  .filters input[type=text] { width: 220px; }
+  .filters label { display: inline-flex; gap: 6px; align-items: center; color: var(--text-2); font-size: 13px; }
+  .charts { grid-template-columns: 1fr 1fr; margin-bottom: 14px; }
+  .chartbox { position: relative; height: 360px; }
+  .legend { display: flex; gap: 14px; font-size: 12.5px; color: var(--text-2); margin: 4px 0 8px; }
+  .sw { display: inline-block; width: 10px; height: 10px; border-radius: 3px; margin-right: 5px; vertical-align: -1px; }
+  table { width: 100%; border-collapse: collapse; font-variant-numeric: tabular-nums; font-size: 13px; }
+  th, td { padding: 7px 8px; border-bottom: 1px solid var(--border); text-align: right; white-space: nowrap; }
+  th { color: var(--text-2); font-weight: 600; cursor: pointer; user-select: none; position: sticky; top: 0; background: var(--surface); }
+  th:hover { color: var(--text); }
+  td.l, th.l { text-align: left; }
+  td.name { max-width: 260px; overflow: hidden; text-overflow: ellipsis; color: var(--text-2); }
+  tbody tr { cursor: pointer; } tbody tr:hover { background: var(--bg); }
+  .tablewrap { max-height: 640px; overflow: auto; }
+  .pos { color: var(--pos); } .neg { color: var(--neg); } .muted { color: var(--text-2); }
+  .tag { font-size: 11px; padding: 1px 5px; border-radius: 4px; border: 1px solid var(--border); color: var(--text-2); margin-left: 4px; }
+  .pager { display: flex; gap: 8px; align-items: center; justify-content: flex-end; margin-top: 10px; color: var(--text-2); }
+  .warn { background: #fff4d6; color: #6b4e00; border-radius: 8px; padding: 8px 12px; margin-bottom: 12px; font-size: 13px; }
+  @media (prefers-color-scheme: dark) { .warn { background: #3a2f12; color: #f1d58a; } }
+  #loading { padding: 60px; text-align: center; color: var(--text-2); }
+  footer { color: var(--text-2); font-size: 12px; padding: 0 28px 30px; max-width: 1500px; margin: 0 auto; }
+</style>
+</head>
+<body>
+<header>
+  <h1>Graham Number Screener</h1>
+  <span class="sub" id="meta">Nasdaq-listed stocks · loading data…</span>
+</header>
+
+<main>
+  <div id="warnings"></div>
+  <div id="loading">Fetching quotes and SEC filings. The first load can take ~30 seconds; after that it is cached.</div>
+
+  <div id="app" hidden>
+    <div class="grid kpis" id="kpis"></div>
+
+    <div class="grid top">
+      <section class="card calc">
+        <h2>Calculator</h2>
+        <div class="formula">Graham number = √(22.5 × EPS × BVPS)</div>
+        <label for="lookup">Look up a ticker (or type your own numbers below)</label>
+        <input type="text" id="lookup" list="tickers" placeholder="e.g. AAPL" autocomplete="off">
+        <datalist id="tickers"></datalist>
+        <div class="row">
+          <div><label for="cEps">EPS ($)</label><input type="number" id="cEps" step="0.01" value="5"></div>
+          <div><label for="cBv" title="Book value per share">BVPS ($)</label><input type="number" id="cBv" step="0.01" value="20"></div>
+          <div><label for="cPx">Price ($)</label><input type="number" id="cPx" step="0.01" value="40"></div>
+        </div>
+        <div class="result" id="calcOut"></div>
+      </section>
+
+      <section class="card">
+        <h2>Price vs Graham number</h2>
+        <div class="sub">Each dot is a stock. Dots below the dashed line trade under their Graham number. Log scales.</div>
+        <div class="legend"><span><i class="sw" style="background:var(--below)"></i>Below Graham number</span><span><i class="sw" style="background:var(--above)"></i>Above Graham number</span></div>
+        <div class="chartbox"><canvas id="scatter"></canvas></div>
+      </section>
+    </div>
+
+    <div class="card filters">
+      <input type="text" id="q" placeholder="Search ticker or name">
+      <select id="sector"><option value="">All sectors</option></select>
+      <select id="mcap">
+        <option value="0">Any market cap</option>
+        <option value="5e7">≥ $50M</option>
+        <option value="3e8" selected>≥ $300M</option>
+        <option value="2e9">≥ $2B</option>
+        <option value="1e10">≥ $10B</option>
+      </select>
+      <label><input type="checkbox" id="onlyG" checked> Has a Graham number</label>
+      <label><input type="checkbox" id="onlyBelow"> Only below Graham number</label>
+      <label title="Graham's defensive-investor limits: P/E ≤ 15 and P/B ≤ 1.5"><input type="checkbox" id="defensive"> Graham defensive screen (P/E ≤ 15, P/B ≤ 1.5)</label>
+      <label><input type="checkbox" id="hideFlag" checked> Hide suspect data</label>
+      <span class="sub" id="count"></span>
+    </div>
+
+    <div class="grid charts">
+      <section class="card">
+        <h2>Largest margins of safety</h2>
+        <div class="sub">Top 20 in the current filter: (Graham number − price) ÷ Graham number</div>
+        <div class="chartbox"><canvas id="topbar"></canvas></div>
+      </section>
+      <section class="card">
+        <h2>Median price ÷ Graham number by sector</h2>
+        <div class="sub">Below 1.0 means the typical stock in the sector trades under its Graham number</div>
+        <div class="chartbox"><canvas id="sectorbar"></canvas></div>
+      </section>
+      <section class="card" style="grid-column: 1 / -1">
+        <h2>Distribution of price ÷ Graham number</h2>
+        <div class="sub">Number of stocks in each band, current filter</div>
+        <div class="chartbox" style="height:260px"><canvas id="hist"></canvas></div>
+      </section>
+    </div>
+
+    <section class="card">
+      <div style="display:flex;justify-content:space-between;align-items:baseline;gap:10px;flex-wrap:wrap">
+        <h2>All stocks</h2>
+        <span><span class="sub">Click a row to load it into the calculator · </span><button id="csv">Download CSV</button></span>
+      </div>
+      <div class="tablewrap"><table>
+        <thead><tr id="thead"></tr></thead>
+        <tbody id="tbody"></tbody>
+      </table></div>
+      <div class="pager"><button id="prev">‹ Prev</button><span id="page"></span><button id="next">Next ›</button></div>
+    </section>
+  </div>
+</main>
+
+<footer id="foot"></footer>
+
+<script>
+const $ = id => document.getElementById(id);
+const css = n => getComputedStyle(document.documentElement).getPropertyValue(n).trim();
+const fmt = (v, d = 2) => v == null ? '–' : v.toLocaleString(undefined, { minimumFractionDigits: d, maximumFractionDigits: d });
+const pct = v => v == null ? '–' : (v * 100).toFixed(1) + '%';
+const money = v => v == null ? '–' : v >= 1e12 ? '$' + (v / 1e12).toFixed(2) + 'T' : v >= 1e9 ? '$' + (v / 1e9).toFixed(1) + 'B' : v >= 1e6 ? '$' + (v / 1e6).toFixed(0) + 'M' : '$' + fmt(v, 0);
+const median = a => { if (!a.length) return null; const s = [...a].sort((x, y) => x - y), m = s.length >> 1; return s.length % 2 ? s[m] : (s[m - 1] + s[m]) / 2; };
+
+let ALL = [], VIEW = [], sortKey = 'mos', sortDir = -1, page = 0;
+const PAGE = 50, charts = {};
+
+const COLS = [
+  ['t', 'Ticker', 'l'], ['n', 'Name', 'l name'], ['sector', 'Sector', 'l'], ['price', 'Price'],
+  ['eps', 'EPS'], ['bvps', 'BVPS'], ['graham', 'Graham #'], ['mos', 'Margin of safety'],
+  ['pe', 'P/E'], ['pb', 'P/B'], ['mcap', 'Mkt cap'],
+];
+
+// ---------- calculator ----------
+function calc() {
+  const e = +$('cEps').value, b = +$('cBv').value, p = +$('cPx').value;
+  let html;
+  if (!(e > 0) || !(b > 0)) {
+    html = `<div class="big">n/a</div><div class="sub">The Graham number is only defined when EPS and book value per share are both positive.</div>`;
+  } else {
+    const g = Math.sqrt(22.5 * e * b), m = p > 0 ? (g - p) / g : null;
+    const verdict = m == null ? '' : m >= 0
+      ? `<span class="pos">Trades ${pct(m)} below its Graham number</span>`
+      : `<span class="neg">Trades at ${fmt(p / g)}× its Graham number (${pct(p / g - 1)} above)</span>`;
+    html = `<div class="sub">Graham number</div><div class="big">$${fmt(g)}</div>
+      <div>${verdict}</div>
+      <div class="sub" style="margin-top:6px">P/E ${p > 0 ? fmt(p / e, 1) : '–'} · P/B ${p > 0 ? fmt(p / b, 2) : '–'} · P/E × P/B ${p > 0 ? fmt(p * p / (e * b), 1) : '–'} (Graham's ceiling: 22.5)</div>`;
+  }
+  $('calcOut').innerHTML = html;
+}
+['cEps', 'cBv', 'cPx'].forEach(id => $(id).addEventListener('input', calc));
+function loadIntoCalc(s) {
+  if (!s) return;
+  $('lookup').value = s.t;
+  $('cEps').value = s.eps ?? ''; $('cBv').value = s.bvps ?? ''; $('cPx').value = s.price ?? '';
+  calc();
+  const extra = document.createElement('div');
+  extra.className = 'sub'; extra.style.marginTop = '6px';
+  extra.textContent = `${s.n} · EPS ${s.epsBasis || ''} to ${s.epsEnd || '–'} · book value at ${s.eqEnd || '–'}`;
+  $('calcOut').appendChild(extra);
+  window.scrollTo({ top: 0, behavior: 'smooth' });
+}
+$('lookup').addEventListener('change', () => loadIntoCalc(ALL.find(s => s.t.toUpperCase() === $('lookup').value.trim().toUpperCase())));
+
+// ---------- filtering ----------
+function applyFilters() {
+  const q = $('q').value.trim().toLowerCase(), sec = $('sector').value, mc = +$('mcap').value;
+  const onlyG = $('onlyG').checked, below = $('onlyBelow').checked, def = $('defensive').checked, hide = $('hideFlag').checked;
+  VIEW = ALL.filter(s =>
+    (!q || s.t.toLowerCase().includes(q) || (s.n || '').toLowerCase().includes(q)) &&
+    (!sec || s.sector === sec) &&
+    (!mc || (s.mcap || 0) >= mc) &&
+    (!onlyG || s.graham) &&
+    (!below || (s.graham && s.price && s.price < s.graham)) &&
+    (!def || (s.pe && s.pe <= 15 && s.pb && s.pb <= 1.5)) &&
+    (!hide || !s.flag));
+  $('count').textContent = `${VIEW.length.toLocaleString()} stocks`;
+  page = 0;
+  renderTable(); renderCharts();
+}
+['q', 'sector', 'mcap', 'onlyG', 'onlyBelow', 'defensive', 'hideFlag'].forEach(id => $(id).addEventListener('input', applyFilters));
+
+// ---------- table ----------
+$('thead').innerHTML = COLS.map(([k, label, cls]) => `<th class="${cls || ''}" data-k="${k}">${label}</th>`).join('');
+$('thead').addEventListener('click', e => {
+  const k = e.target.dataset.k; if (!k) return;
+  sortDir = sortKey === k ? -sortDir : (['t', 'n', 'sector'].includes(k) ? 1 : -1); sortKey = k; page = 0; renderTable();
+});
+function renderTable() {
+  const rows = [...VIEW].sort((a, b) => {
+    const x = a[sortKey], y = b[sortKey];
+    if (x == null && y == null) return 0; if (x == null) return 1; if (y == null) return -1;
+    return (typeof x === 'string' ? x.localeCompare(y) : x - y) * sortDir;
+  });
+  const pages = Math.max(1, Math.ceil(rows.length / PAGE));
+  page = Math.min(page, pages - 1);
+  $('page').textContent = `Page ${page + 1} of ${pages}`;
+  document.querySelectorAll('#thead th').forEach(th => th.textContent = COLS.find(c => c[0] === th.dataset.k)[1] + (th.dataset.k === sortKey ? (sortDir > 0 ? ' ▲' : ' ▼') : ''));
+  $('tbody').innerHTML = rows.slice(page * PAGE, page * PAGE + PAGE).map(s => `
+    <tr data-t="${s.t}">
+      <td class="l"><b>${s.t}</b>${s.flag ? '<span class="tag" title="Price is far from the Graham number. Often a share-class or reporting mismatch; verify in the filing.">check</span>' : ''}</td>
+      <td class="l name" title="${(s.n || '').replace(/"/g, '')}">${s.n || ''}</td>
+      <td class="l muted">${s.sector || ''}</td>
+      <td>${fmt(s.price)}</td>
+      <td>${fmt(s.eps)}${s.epsBasis === 'FY' ? '<span class="tag" title="Latest fiscal year; trailing-twelve-month figure not available">FY</span>' : ''}</td>
+      <td>${fmt(s.bvps)}</td>
+      <td><b>${fmt(s.graham)}</b></td>
+      <td class="${s.mos == null ? '' : s.mos >= 0 ? 'pos' : 'neg'}">${pct(s.mos)}</td>
+      <td>${fmt(s.pe, 1)}</td><td>${fmt(s.pb, 2)}</td><td>${money(s.mcap)}</td>
+    </tr>`).join('') || `<tr><td colspan="${COLS.length}" class="l muted">No stocks match these filters.</td></tr>`;
+}
+$('tbody').addEventListener('click', e => { const tr = e.target.closest('tr'); if (tr?.dataset.t) loadIntoCalc(ALL.find(s => s.t === tr.dataset.t)); });
+$('prev').onclick = () => { if (page > 0) { page--; renderTable(); } };
+$('next').onclick = () => { if ((page + 1) * PAGE < VIEW.length) { page++; renderTable(); } };
+$('csv').onclick = () => {
+  const keys = ['t', 'n', 'sector', 'industry', 'price', 'eps', 'epsBasis', 'epsEnd', 'bvps', 'eqEnd', 'graham', 'mos', 'pe', 'pb', 'mcap', 'flag'];
+  const esc = v => v == null ? '' : /[",\n]/.test(String(v)) ? `"${String(v).replace(/"/g, '""')}"` : v;
+  const blob = new Blob([[keys.join(','), ...VIEW.map(s => keys.map(k => esc(s[k])).join(','))].join('\n')], { type: 'text/csv' });
+  const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = 'graham_nasdaq.csv'; a.click();
+};
+
+// ---------- charts ----------
+function baseOpts() {
+  const grid = css('--grid'), text = css('--text-2');
+  Chart.defaults.color = text; Chart.defaults.font.family = getComputedStyle(document.body).fontFamily;
+  return { grid, text };
+}
+// draws a dashed reference line (y = x on the scatter, x = 1 on the sector chart)
+const refLine = {
+  id: 'refLine',
+  afterDatasetsDraw(chart, _a, o) {
+    if (!o || !o.mode) return;
+    const { ctx, chartArea: c, scales: { x, y } } = chart;
+    ctx.save(); ctx.strokeStyle = css('--text-2'); ctx.setLineDash([5, 4]); ctx.lineWidth = 1.25; ctx.beginPath();
+    if (o.mode === 'diag') {
+      const lo = Math.max(x.min, y.min), hi = Math.min(x.max, y.max);
+      ctx.moveTo(x.getPixelForValue(lo), y.getPixelForValue(lo)); ctx.lineTo(x.getPixelForValue(hi), y.getPixelForValue(hi));
+    } else {
+      const px = x.getPixelForValue(o.value); ctx.moveTo(px, c.top); ctx.lineTo(px, c.bottom);
+    }
+    ctx.stroke(); ctx.restore();
+  }
+};
+Chart.register(refLine);
+
+// label only 1, 2, 5 × 10^n on log axes
+function logTick(v) {
+  const m = v / Math.pow(10, Math.floor(Math.log10(v) + 1e-9));
+  return [1, 2, 5].some(k => Math.abs(m - k) < 1e-6) ? '$' + v.toLocaleString() : '';
+}
+function renderCharts() {
+  const { grid } = baseOpts();
+  const blue = css('--below'), gray = css('--above');
+  const pts = VIEW.filter(s => s.graham && s.price);
+
+  // scatter
+  const below = pts.filter(s => s.price < s.graham), above = pts.filter(s => s.price >= s.graham);
+  const toXY = a => a.map(s => ({ x: s.graham, y: s.price, s }));
+  const tip = { callbacks: { label: c => { const s = c.raw.s; return [`${s.t}  ${s.n.slice(0, 34)}`, `Price $${fmt(s.price)} · Graham $${fmt(s.graham)}`, `Margin of safety ${pct(s.mos)}`]; } } };
+  charts.scatter?.destroy();
+  charts.scatter = new Chart($('scatter'), {
+    type: 'scatter',
+    data: { datasets: [
+      { label: 'Above', data: toXY(above), backgroundColor: css('--above-fill'), borderColor: 'transparent', pointRadius: 3, pointHoverRadius: 7, order: 2 },
+      { label: 'Below', data: toXY(below), backgroundColor: css('--below-fill'), borderColor: css('--surface'), borderWidth: 0.75, pointRadius: 3.5, pointHoverRadius: 7, order: 1 },
+    ] },
+    options: {
+      maintainAspectRatio: false, animation: false,
+      plugins: { legend: { display: false }, tooltip: tip, refLine: { mode: 'diag' } },
+      scales: {
+        x: { type: 'logarithmic', title: { display: true, text: 'Graham number ($)' }, grid: { color: grid }, ticks: { callback: logTick, autoSkip: false, maxRotation: 0 } },
+        y: { type: 'logarithmic', title: { display: true, text: 'Share price ($)' }, grid: { color: grid }, ticks: { callback: logTick, autoSkip: false } },
+      },
+      onClick: (_e, els) => { if (els[0]) loadIntoCalc(charts.scatter.data.datasets[els[0].datasetIndex].data[els[0].index].s); },
+    },
+  });
+
+  // top 20 margin of safety
+  const top = pts.filter(s => s.mos > 0).sort((a, b) => b.mos - a.mos).slice(0, 20);
+  charts.top?.destroy();
+  charts.top = new Chart($('topbar'), {
+    type: 'bar',
+    data: { labels: top.map(s => s.t), datasets: [{ data: top.map(s => s.mos * 100), backgroundColor: blue, borderRadius: 4, barPercentage: 0.8, categoryPercentage: 0.9 }] },
+    options: {
+      indexAxis: 'y', maintainAspectRatio: false, animation: false,
+      plugins: { legend: { display: false }, tooltip: { callbacks: { label: c => { const s = top[c.dataIndex]; return [`${s.n.slice(0, 40)}`, `Margin of safety ${pct(s.mos)}`, `Price $${fmt(s.price)} · Graham $${fmt(s.graham)}`]; } } } },
+      scales: { x: { min: 0, max: 100, grid: { color: grid }, ticks: { callback: v => v + '%' } }, y: { grid: { display: false }, ticks: { autoSkip: false } } },
+      onClick: (_e, els) => { if (els[0]) loadIntoCalc(top[els[0].index]); },
+    },
+  });
+
+  // sector medians
+  const bySec = {};
+  pts.forEach(s => (bySec[s.sector] ||= []).push(s.price / s.graham));
+  const secs = Object.entries(bySec).filter(([, a]) => a.length >= 5).map(([k, a]) => ({ k, m: median(a), n: a.length })).sort((a, b) => a.m - b.m);
+  charts.sector?.destroy();
+  charts.sector = new Chart($('sectorbar'), {
+    type: 'bar',
+    data: { labels: secs.map(s => s.k), datasets: [{ data: secs.map(s => s.m), backgroundColor: secs.map(s => s.m < 1 ? blue : gray), borderRadius: 4, barPercentage: 0.8, categoryPercentage: 0.9 }] },
+    options: {
+      indexAxis: 'y', maintainAspectRatio: false, animation: false,
+      plugins: { legend: { display: false }, refLine: { mode: 'x', value: 1 }, tooltip: { callbacks: { label: c => `Median ${fmt(secs[c.dataIndex].m)}× Graham number · ${secs[c.dataIndex].n} stocks` } } },
+      scales: { x: { min: 0, grid: { color: grid }, ticks: { callback: v => v + '×' } }, y: { grid: { display: false }, ticks: { autoSkip: false } } },
+    },
+  });
+
+  // histogram
+  const edges = [0, .25, .5, .75, 1, 1.25, 1.5, 2, 2.5, 3, 4, 5, Infinity];
+  const counts = edges.slice(0, -1).map((lo, i) => pts.filter(s => { const r = s.price / s.graham; return r >= lo && r < edges[i + 1]; }).length);
+  const labels = edges.slice(0, -1).map((lo, i) => edges[i + 1] === Infinity ? `≥ ${lo}×` : `${lo}–${edges[i + 1]}×`);
+  charts.hist?.destroy();
+  charts.hist = new Chart($('hist'), {
+    type: 'bar',
+    data: { labels, datasets: [{ data: counts, backgroundColor: edges.slice(0, -1).map(lo => lo < 1 ? blue : gray), borderRadius: 4, barPercentage: 0.92, categoryPercentage: 0.95 }] },
+    options: {
+      maintainAspectRatio: false, animation: false,
+      plugins: { legend: { display: false }, tooltip: { callbacks: { title: c => `Price ÷ Graham ${c[0].label}`, label: c => `${c.raw} stocks` } } },
+      scales: { y: { grid: { color: grid }, title: { display: true, text: 'Stocks' } }, x: { grid: { display: false } } },
+    },
+  });
+}
+matchMedia('(prefers-color-scheme: dark)').addEventListener('change', renderCharts);
+
+// ---------- KPIs ----------
+function renderKpis(d) {
+  const s = d.summary;
+  const k = [
+    [s.stocks.toLocaleString(), 'Nasdaq stocks loaded'],
+    [s.withGraham.toLocaleString(), 'have a Graham number (EPS > 0 and BVPS > 0)'],
+    [s.belowGraham.toLocaleString(), 'trade below their Graham number'],
+    [s.medianPriceToGraham == null ? '–' : fmt(s.medianPriceToGraham) + '×', 'median price ÷ Graham number'],
+  ];
+  $('kpis').innerHTML = k.map(([v, l]) => `<div class="card kpi"><div class="v">${v}</div><div class="l">${l}</div></div>`).join('');
+}
+
+// ---------- boot ----------
+fetch('/api/data').then(r => r.json()).then(d => {
+  if (d.error) throw new Error(d.error);
+  ALL = d.stocks;
+  $('meta').textContent = `Nasdaq-listed stocks · data built ${new Date(d.generated).toLocaleString()} · quotes delayed`;
+  $('warnings').innerHTML = (d.warnings || []).map(w => `<div class="warn">${w}</div>`).join('');
+  [...new Set(ALL.map(s => s.sector))].sort().forEach(s => $('sector').insertAdjacentHTML('beforeend', `<option>${s}</option>`));
+  $('tickers').innerHTML = ALL.filter(s => s.graham).map(s => `<option value="${s.t}">${s.n}</option>`).join('');
+  $('foot').innerHTML = `Sources: ${d.sources.quotes}; ${d.sources.fundamentals}; ${d.sources.tickers}. EPS is trailing twelve months where quarterly filings allow it, otherwise the latest fiscal year (marked FY). Book value per share = latest reported stockholders' equity ÷ shares implied by market cap. Foreign filers that report under IFRS (20-F/40-F) have no US-GAAP figures and show no Graham number. For research only. Not investment advice.`;
+  renderKpis(d);
+  $('loading').hidden = true; $('app').hidden = false;
+  calc(); applyFilters();
+}).catch(e => { $('loading').textContent = 'Could not load data: ' + e.message; });
+</script>
+</body>
+</html>
