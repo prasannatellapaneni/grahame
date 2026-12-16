@@ -38,9 +38,12 @@ def install_mock():
         price = fair * rnd.lognormvariate(0.6, 0.8)
         growth = rnd.gauss(0.06, 0.09)  # yearly EPS growth
         history = rnd.choice([2, 6, 6, 6])  # years of annual filings before 2025 (recent IPOs have few)
+        # signs of operating / investing / financing cash flow (sets the lifecycle stage)
+        cf = rnd.choices([(-1, -1, 1), (1, -1, 1), (1, -1, -1), (-1, -1, -1), (1, 1, -1), (-1, 1, 1)],
+                         weights=[12, 22, 45, 6, 8, 7])[0]
         cos.append(dict(t=t + str(i % 10) if i > 1500 else t, cik=100000 + i, shares=shares,
                         bvps=bvps, eps=eps, price=price, sector=rnd.choice(sectors),
-                        growth=growth, history=history))
+                        growth=growth, history=history, cf=cf))
 
     def nasdaq_json(url):
         rows = [{"symbol": c["t"], "name": f"{c['t'].title()} Holdings Inc. Common Stock",
@@ -63,8 +66,16 @@ def install_mock():
             return {"fields": ["cik", "name", "ticker", "exchange"],
                     "data": [[c["cik"], c["t"], c["t"], "Nasdaq"] for c in cos]}
         period = url.rsplit("/", 1)[1].removesuffix(".json")
-        if "EarningsPerShareBasic" in url or "Including" in url:
+        if "EarningsPerShareBasic" in url or "Including" in url or "ContinuingOperations" in url:
             return {"data": []}
+        if "NetCashProvidedByUsedIn" in url:
+            y = int(period[2:])
+            if y >= 2026:
+                return {"data": []}
+            part = next(i for i, p in enumerate(("Operating", "Investing", "Financing")) if p in url)
+            return {"data": [{"cik": c["cik"], "start": f"{y}-01-01", "end": f"{y}-12-31",
+                              "val": c["cf"][part] * c["shares"] * abs(c["eps"])}
+                             for c in cos if c["cik"] % 13]}  # some filers without cash-flow facts
         rows = []
         for c in cos:
             if c["cik"] % 17 == 0:  # some filers missing (foreign / IFRS filers)

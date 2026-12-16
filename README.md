@@ -30,12 +30,27 @@ expected yearly EPS growth in %, 4.4 is the Aaa bond yield when Graham wrote it,
 |---|---|
 | Prices, market cap, sector, industry | Nasdaq screener API (`api.nasdaq.com`): all Nasdaq stocks in one call, delayed quotes |
 | Ticker → SEC CIK | `sec.gov/files/company_tickers_exchange.json` |
-| EPS, stockholders' equity | SEC EDGAR XBRL **frames** API (`data.sec.gov`): one call returns a concept for every filer |
+| EPS, stockholders' equity, cash flows | SEC EDGAR XBRL **frames** API (`data.sec.gov`): one call returns a concept for every filer |
 | Aaa corporate bond yield (`Y`) | FRED series `DAAA` (daily), falling back to `AAA` (monthly) |
 
 - **EPS** is trailing twelve months (latest fiscal year + quarters since − same quarters
   a year earlier), using diluted EPS and falling back to basic. If the quarters
   aren't all there, it uses the latest fiscal year and the table marks it **FY**.
+- **Lifecycle stage** (Dickinson 2011) comes from the signs of operating, investing
+  and financing cash flow in the latest fiscal year (the total, or continuing
+  operations if that's all the company reports):
+
+  | Operating | Investing | Financing | Stage |
+  |---|---|---|---|
+  | − | − | + | Introduction |
+  | + | − | + | Growth |
+  | + | − | − | Mature |
+  | − | + | + or − | Decline |
+  | any other combination | | | Shake-out |
+
+  There's a stage filter, a table column (hover a cell to see the three cash flows) and a
+  chart of median price ÷ Graham number per stage (click a bar to filter). Companies
+  without a US-GAAP cash-flow statement (mostly foreign filers) are **Unclassified**.
 - **Bonds are excluded.** Exchange-traded notes, debentures and bonds are dropped:
   any name with one of those words plus a coupon (`%`) or a maturity (`due`), e.g.
   *"… 7.75% Notes due 2028"*. They share the issuer's CIK, so they would otherwise get
@@ -74,7 +89,7 @@ expected yearly EPS growth in %, 4.4 is the Aaa bond yield when Graham wrote it,
    The SEC requires a contact in the User-Agent header and may block requests without one.
 4. Deploy and open the URL.
 
-The first visit builds the dataset, which takes about 10–30 s (around 50 SEC requests
+The first visit builds the dataset, which takes about 10–30 s (around 60 SEC requests
 plus one Nasdaq request and one FRED request). The response is cached on Vercel's CDN for 12 hours
 (`s-maxage`) and served stale while it refreshes, so later visits are instant.
 **No database is needed.** Change the cache time with the `CACHE_SECONDS` env var.

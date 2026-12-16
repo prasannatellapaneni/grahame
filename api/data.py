@@ -106,6 +106,13 @@ EQUITY_TAGS = [
     "StockholdersEquity",
     "StockholdersEquityIncludingPortionAttributableToNoncontrollingInterest",
 ]
+# Annual cash-flow totals for the lifecycle stage; some filers only report the
+# continuing-operations version.
+CF_TAGS = {
+    part: [f"NetCashProvidedByUsedIn{part}Activities", f"NetCashProvidedByUsedIn{part}ActivitiesContinuingOperations"]
+    for part in ("Operating", "Investing", "Financing")
+}
+STAGES = ["Introduction", "Growth", "Mature", "Shake-out", "Decline"]
 
 
 # --------------------------------------------------------------------------- #
@@ -215,6 +222,7 @@ def frame_plan(today: date):
         "annual": [f"CY{y}" for y in years],
         "quarterly": [f"CY{y}Q{q}" for y, q in quarters],
         "instant": [f"CY{y}Q{q}I" for y, q in quarters[:4]],
+        "cashflow": [f"CY{y}" for y in years[:2]],
     }
 
 
@@ -272,6 +280,42 @@ def eps_growth(annuals):
     return ((a["val"] / b["val"]) ** (1 / span) - 1) * 100, span
 
 
+def lifecycle_stage(op: float, inv: float, fin: float) -> str:
+    """
+    Dickinson (2011) firm life-cycle stage from the signs of operating, investing
+    and financing cash flow:
+        Introduction  - - +     Growth  + - +     Mature  + - -
+        Decline       - + any   Shake-out: every other combination
+    """
+    o, i, f = op > 0, inv > 0, fin > 0
+    if not o and not i and f:
+        return "Introduction"
+    if o and not i:
+        return "Growth" if f else "Mature"
+    if not o and i:
+        return "Decline"
+    return "Shake-out"
+
+
+def stage_from_cashflows(parts):
+    """
+    parts: {"Operating"|"Investing"|"Financing": {end: {tag: val}}}.
+    Uses the latest fiscal year with all three totals. Returns
+    (stage, end, op, inv, fin) or None.
+    """
+    if len(parts) < 3:
+        return None
+    ends = set.intersection(*(set(v) for v in parts.values()))
+    if not ends:
+        return None
+    end = max(ends)
+    vals = []
+    for part, tags in CF_TAGS.items():
+        by_tag = parts[part][end]
+        vals.append(next(by_tag[t] for t in tags if t in by_tag))  # prefer the total over continuing ops
+    return (lifecycle_stage(*vals), end, *vals)
+
+
 def load_fundamentals(today: date):
     plan = frame_plan(today)
     jobs = []
@@ -283,6 +327,10 @@ def load_fundamentals(today: date):
             jobs.append(("eq", tag, "us-gaap", tag, "USD", p))
     for p in plan["instant"]:
         jobs.append(("sh", "shares", "dei", "EntityCommonStockSharesOutstanding", "shares", p))
+    for part, tags in CF_TAGS.items():
+        for tag in tags:
+            for p in plan["cashflow"]:
+                jobs.append(("cf", part, "us-gaap", tag, "USD", p))
 
     results = {}
     errors = []
@@ -304,6 +352,7 @@ def load_fundamentals(today: date):
     eps = {}
     equity = {}  # cik -> tag -> (end, val)
     shares = {}  # cik -> (end, val)
+    cashflow = {}  # cik -> part -> end -> tag -> val
     for (kind, key, tax, tag, unit, p), rows in results.items():
         for row in rows:
             cik = int(row["cik"])
@@ -318,6 +367,11 @@ def load_fundamentals(today: date):
                 cur = equity.setdefault(cik, {}).get(key)
                 if cur is None or end > cur[0]:
                     equity[cik][key] = (end, float(row["val"]))
+            elif kind == "cf":
+                if not row.get("start"):
+                    continue
+                end = parse_date(row["end"])
+                cashflow.setdefault(cik, {}).setdefault(key, {}).setdefault(end, {})[tag] = float(row["val"])
             else:
                 end = parse_date(row["end"])
                 cur = shares.get(cik)
@@ -344,7 +398,13 @@ def load_fundamentals(today: date):
                 eq_out[cik] = by_tag[tag]
                 break
 
-    return eps_out, growth_out, eq_out, shares, plan, errors
+    stage_out = {}  # cik -> (stage, end, op, inv, fin)
+    for cik, parts in cashflow.items():
+        res = stage_from_cashflows(parts)
+        if res:
+            stage_out[cik] = res
+
+    return eps_out, growth_out, eq_out, shares, stage_out, plan, errors
 
 
 # --------------------------------------------------------------------------- #
@@ -423,7 +483,7 @@ def build_dataset(today: date | None = None):
         except Exception as e:
             quotes = []
             warnings.append(f"Nasdaq quotes unavailable ({str(e)[:120]}); showing SEC-listed Nasdaq companies without prices.")
-        eps, growth, equity, shares_dei, plan, frame_errors = f_fun.result()
+        eps, growth, equity, shares_dei, stages, plan, frame_errors = f_fun.result()
         try:
             aaa, aaa_date, aaa_source = f_aaa.result()
         except Exception as e:
@@ -480,6 +540,8 @@ def build_dataset(today: date | None = None):
             value = eps_v * (GRAHAM_BASE_PE + 2 * g) * GRAHAM_BASE_YIELD / aaa
         mos_v = (value - price) / value if (value and price) else None
 
+        st = stages.get(cik)  # (stage, end, op, inv, fin)
+
         # Flag obviously broken combinations (share-class or unit mismatches).
         flag = None
         if graham and price and (price / graham < 0.05 or price / graham > 50):
@@ -497,6 +559,9 @@ def build_dataset(today: date | None = None):
                 "growth": r(g, 2), "growthRaw": r(g_raw[0], 2) if g_raw else None,
                 "growthYears": r(g_raw[1], 1) if g_raw else None,
                 "value": r(value), "mosValue": r(mos_v, 4),
+                "stage": st[0] if st else None, "stageEnd": st[1].isoformat() if st else None,
+                "cfo": r(st[2], 0) if st else None, "cfi": r(st[3], 0) if st else None,
+                "cff": r(st[4], 0) if st else None,
                 "pe": r(pe), "pb": r(pb), "pexpb": r(pe * pb if (pe and pb) else None),
                 "flag": flag,
             }
@@ -512,6 +577,7 @@ def build_dataset(today: date | None = None):
         "medianPriceToGraham": r(statistics.median([s["price"] / s["graham"] for s in with_g]), 3) if with_g else None,
         "withValue": sum(1 for s in stocks if s["value"] and s["price"]),
         "belowValue": sum(1 for s in stocks if s["value"] and s["price"] and s["price"] < s["value"]),
+        "stages": {k: sum(1 for s in stocks if s["stage"] == k) for k in STAGES},
     }
 
     return {
@@ -525,7 +591,7 @@ def build_dataset(today: date | None = None):
         "warnings": warnings,
         "sources": {
             "quotes": "Nasdaq stock screener (api.nasdaq.com), delayed",
-            "fundamentals": "SEC EDGAR XBRL frames (data.sec.gov): EPS (diluted, else basic), stockholders' equity",
+            "fundamentals": "SEC EDGAR XBRL frames (data.sec.gov): EPS (diluted, else basic), stockholders' equity, cash flows",
             "tickers": "SEC company_tickers_exchange.json",
             "aaaYield": aaa_source,
         },
