@@ -45,6 +45,7 @@
   button { cursor: pointer; } button:hover { border-color: var(--accent); }
   .calc .row { display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 8px; }
   .result { margin-top: 14px; padding: 12px; border-radius: 8px; background: var(--bg); }
+  .result .part + .part { margin-top: 12px; padding-top: 12px; border-top: 1px solid var(--border); }
   .result .big { font-size: 28px; font-weight: 650; font-variant-numeric: tabular-nums; }
   .formula { font-family: ui-monospace, Menlo, monospace; font-size: 12px; color: var(--text-2); }
   .filters { display: flex; flex-wrap: wrap; gap: 10px 16px; align-items: center; margin-bottom: 14px; }
@@ -88,6 +89,7 @@
       <section class="card calc">
         <h2>Calculator</h2>
         <div class="formula">Graham number = √(22.5 × EPS × BVPS)</div>
+        <div class="formula">Graham value = EPS × (8.5 + 2g) × 4.4 ÷ Y</div>
         <label for="lookup">Look up a ticker (or type your own numbers below)</label>
         <input type="text" id="lookup" list="tickers" placeholder="e.g. AAPL" autocomplete="off">
         <datalist id="tickers"></datalist>
@@ -95,6 +97,10 @@
           <div><label for="cEps">EPS ($)</label><input type="number" id="cEps" step="0.01" value="5"></div>
           <div><label for="cBv" title="Book value per share">BVPS ($)</label><input type="number" id="cBv" step="0.01" value="20"></div>
           <div><label for="cPx">Price ($)</label><input type="number" id="cPx" step="0.01" value="40"></div>
+        </div>
+        <div class="row">
+          <div><label for="cG" title="Expected yearly EPS growth over the next 7–10 years, in %">Growth g (%)</label><input type="number" id="cG" step="0.1" value="5"></div>
+          <div><label for="cY" title="Current Aaa corporate bond yield, in %">Aaa yield Y (%)</label><input type="number" id="cY" step="0.01" value="4.4"></div>
         </div>
         <div class="result" id="calcOut"></div>
       </section>
@@ -119,6 +125,7 @@
       </select>
       <label><input type="checkbox" id="onlyG" checked> Has a Graham number</label>
       <label><input type="checkbox" id="onlyBelow"> Only below Graham number</label>
+      <label><input type="checkbox" id="onlyBelowV"> Only below Graham value</label>
       <label title="Graham's defensive-investor limits: P/E ≤ 15 and P/B ≤ 1.5"><input type="checkbox" id="defensive"> Graham defensive screen (P/E ≤ 15, P/B ≤ 1.5)</label>
       <label><input type="checkbox" id="hideFlag" checked> Hide suspect data</label>
       <span class="sub" id="count"></span>
@@ -171,36 +178,53 @@ const PAGE = 50, charts = {};
 
 const COLS = [
   ['t', 'Ticker', 'l'], ['n', 'Name', 'l name'], ['sector', 'Sector', 'l'], ['price', 'Price'],
-  ['eps', 'EPS'], ['bvps', 'BVPS'], ['graham', 'Graham #'], ['mos', 'Margin of safety'],
-  ['pe', 'P/E'], ['pb', 'P/B'], ['mcap', 'Mkt cap'],
+  ['eps', 'EPS'], ['bvps', 'BVPS'], ['graham', 'Graham #'], ['mos', 'MoS vs Graham #'],
+  ['growth', 'EPS growth'], ['value', 'Graham value'], ['mosValue', 'MoS vs value'], ['pe', 'P/E'], ['pb', 'P/B'], ['mcap', 'Mkt cap'],
 ];
 
 // ---------- calculator ----------
+function verdict(v, p, name) {
+  if (!(p > 0)) return '';
+  const m = (v - p) / v;
+  return m >= 0
+    ? `<span class="pos">Trades ${pct(m)} below its ${name}</span>`
+    : `<span class="neg">Trades at ${fmt(p / v)}× its ${name} (${pct(p / v - 1)} above)</span>`;
+}
 function calc() {
   const e = +$('cEps').value, b = +$('cBv').value, p = +$('cPx').value;
+  const gIn = $('cG').value, g = gIn === '' ? NaN : +gIn, y = +$('cY').value;
   let html;
   if (!(e > 0) || !(b > 0)) {
-    html = `<div class="big">n/a</div><div class="sub">The Graham number is only defined when EPS and book value per share are both positive.</div>`;
+    html = `<div class="part"><div class="sub">Graham number</div><div class="big">n/a</div><div class="sub">The Graham number is only defined when EPS and book value per share are both positive.</div></div>`;
   } else {
-    const g = Math.sqrt(22.5 * e * b), m = p > 0 ? (g - p) / g : null;
-    const verdict = m == null ? '' : m >= 0
-      ? `<span class="pos">Trades ${pct(m)} below its Graham number</span>`
-      : `<span class="neg">Trades at ${fmt(p / g)}× its Graham number (${pct(p / g - 1)} above)</span>`;
-    html = `<div class="sub">Graham number</div><div class="big">$${fmt(g)}</div>
-      <div>${verdict}</div>
-      <div class="sub" style="margin-top:6px">P/E ${p > 0 ? fmt(p / e, 1) : '–'} · P/B ${p > 0 ? fmt(p / b, 2) : '–'} · P/E × P/B ${p > 0 ? fmt(p * p / (e * b), 1) : '–'} (Graham's ceiling: 22.5)</div>`;
+    const gn = Math.sqrt(22.5 * e * b);
+    html = `<div class="part"><div class="sub">Graham number</div><div class="big">$${fmt(gn)}</div>
+      <div>${verdict(gn, p, 'Graham number')}</div>
+      <div class="sub" style="margin-top:6px">P/E ${p > 0 ? fmt(p / e, 1) : '–'} · P/B ${p > 0 ? fmt(p / b, 2) : '–'} · P/E × P/B ${p > 0 ? fmt(p * p / (e * b), 1) : '–'} (Graham's ceiling: 22.5)</div></div>`;
+  }
+  if (!(e > 0) || !Number.isFinite(g) || !(y > 0)) {
+    html += `<div class="part"><div class="sub">Graham value</div><div class="big">n/a</div><div class="sub">Needs positive EPS, a growth rate g and a positive bond yield Y.</div></div>`;
+  } else {
+    const v = e * (8.5 + 2 * g) * 4.4 / y;
+    html += `<div class="part"><div class="sub">Graham value (intrinsic value)</div><div class="big">${v > 0 ? '$' + fmt(v) : 'n/a'}</div>
+      <div>${v > 0 ? verdict(v, p, 'Graham value') : ''}</div>
+      <div class="sub" style="margin-top:6px">Implied P/E ${fmt((8.5 + 2 * g) * 4.4 / y, 1)} (8.5 + 2 × ${fmt(g, 1)}, scaled by 4.4 ÷ ${fmt(y)})</div></div>`;
   }
   $('calcOut').innerHTML = html;
 }
-['cEps', 'cBv', 'cPx'].forEach(id => $(id).addEventListener('input', calc));
+['cEps', 'cBv', 'cPx', 'cG', 'cY'].forEach(id => $(id).addEventListener('input', calc));
 function loadIntoCalc(s) {
   if (!s) return;
   $('lookup').value = s.t;
   $('cEps').value = s.eps ?? ''; $('cBv').value = s.bvps ?? ''; $('cPx').value = s.price ?? '';
+  $('cG').value = s.growth ?? '';
   calc();
+  const growthNote = s.growthRaw == null
+    ? 'no EPS growth history: enter your own g'
+    : `EPS grew ${fmt(s.growthRaw, 1)}%/yr over ${fmt(s.growthYears, 1)} yrs` + (s.growthRaw !== s.growth ? ` (capped to ${fmt(s.growth, 0)}%)` : '');
   const extra = document.createElement('div');
   extra.className = 'sub'; extra.style.marginTop = '6px';
-  extra.textContent = `${s.n} · EPS ${s.epsBasis || ''} to ${s.epsEnd || '–'} · book value at ${s.eqEnd || '–'}`;
+  extra.textContent = `${s.n} · EPS ${s.epsBasis || ''} to ${s.epsEnd || '–'} · book value at ${s.eqEnd || '–'} · ${growthNote}`;
   $('calcOut').appendChild(extra);
   window.scrollTo({ top: 0, behavior: 'smooth' });
 }
@@ -209,20 +233,21 @@ $('lookup').addEventListener('change', () => loadIntoCalc(ALL.find(s => s.t.toUp
 // ---------- filtering ----------
 function applyFilters() {
   const q = $('q').value.trim().toLowerCase(), sec = $('sector').value, mc = +$('mcap').value;
-  const onlyG = $('onlyG').checked, below = $('onlyBelow').checked, def = $('defensive').checked, hide = $('hideFlag').checked;
+  const onlyG = $('onlyG').checked, below = $('onlyBelow').checked, belowV = $('onlyBelowV').checked, def = $('defensive').checked, hide = $('hideFlag').checked;
   VIEW = ALL.filter(s =>
     (!q || s.t.toLowerCase().includes(q) || (s.n || '').toLowerCase().includes(q)) &&
     (!sec || s.sector === sec) &&
     (!mc || (s.mcap || 0) >= mc) &&
     (!onlyG || s.graham) &&
     (!below || (s.graham && s.price && s.price < s.graham)) &&
+    (!belowV || (s.value && s.price && s.price < s.value)) &&
     (!def || (s.pe && s.pe <= 15 && s.pb && s.pb <= 1.5)) &&
     (!hide || !s.flag));
   $('count').textContent = `${VIEW.length.toLocaleString()} stocks`;
   page = 0;
   renderTable(); renderCharts();
 }
-['q', 'sector', 'mcap', 'onlyG', 'onlyBelow', 'defensive', 'hideFlag'].forEach(id => $(id).addEventListener('input', applyFilters));
+['q', 'sector', 'mcap', 'onlyG', 'onlyBelow', 'onlyBelowV', 'defensive', 'hideFlag'].forEach(id => $(id).addEventListener('input', applyFilters));
 
 // ---------- table ----------
 $('thead').innerHTML = COLS.map(([k, label, cls]) => `<th class="${cls || ''}" data-k="${k}">${label}</th>`).join('');
@@ -250,6 +275,9 @@ function renderTable() {
       <td>${fmt(s.bvps)}</td>
       <td><b>${fmt(s.graham)}</b></td>
       <td class="${s.mos == null ? '' : s.mos >= 0 ? 'pos' : 'neg'}">${pct(s.mos)}</td>
+      <td title="${s.growthRaw == null ? '' : `${fmt(s.growthRaw, 1)}%/yr over ${fmt(s.growthYears, 1)} yrs`}">${s.growth == null ? '–' : fmt(s.growth, 1) + '%'}${s.growthRaw != null && s.growthRaw !== s.growth ? '<span class="tag" title="Historical growth was outside 0–15%; capped for the formula">cap</span>' : ''}</td>
+      <td><b>${fmt(s.value)}</b></td>
+      <td class="${s.mosValue == null ? '' : s.mosValue >= 0 ? 'pos' : 'neg'}">${pct(s.mosValue)}</td>
       <td>${fmt(s.pe, 1)}</td><td>${fmt(s.pb, 2)}</td><td>${money(s.mcap)}</td>
     </tr>`).join('') || `<tr><td colspan="${COLS.length}" class="l muted">No stocks match these filters.</td></tr>`;
 }
@@ -257,7 +285,7 @@ $('tbody').addEventListener('click', e => { const tr = e.target.closest('tr'); i
 $('prev').onclick = () => { if (page > 0) { page--; renderTable(); } };
 $('next').onclick = () => { if ((page + 1) * PAGE < VIEW.length) { page++; renderTable(); } };
 $('csv').onclick = () => {
-  const keys = ['t', 'n', 'sector', 'industry', 'price', 'eps', 'epsBasis', 'epsEnd', 'bvps', 'eqEnd', 'graham', 'mos', 'pe', 'pb', 'mcap', 'flag'];
+  const keys = ['t', 'n', 'sector', 'industry', 'price', 'eps', 'epsBasis', 'epsEnd', 'bvps', 'eqEnd', 'graham', 'mos', 'growth', 'growthRaw', 'growthYears', 'value', 'mosValue', 'pe', 'pb', 'mcap', 'flag'];
   const esc = v => v == null ? '' : /[",\n]/.test(String(v)) ? `"${String(v).replace(/"/g, '""')}"` : v;
   const blob = new Blob([[keys.join(','), ...VIEW.map(s => keys.map(k => esc(s[k])).join(','))].join('\n')], { type: 'text/csv' });
   const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = 'graham_nasdaq.csv'; a.click();
@@ -373,6 +401,8 @@ function renderKpis(d) {
     [s.withGraham.toLocaleString(), 'have a Graham number (EPS > 0 and BVPS > 0)'],
     [s.belowGraham.toLocaleString(), 'trade below their Graham number'],
     [s.medianPriceToGraham == null ? '–' : fmt(s.medianPriceToGraham) + '×', 'median price ÷ Graham number'],
+    [(s.belowValue ?? 0).toLocaleString(), `trade below their Graham value (of ${(s.withValue ?? 0).toLocaleString()} with one)`],
+    [fmt(d.aaaYield?.value) + '%', `Aaa bond yield (Y)${d.aaaYield?.asOf ? ' as of ' + d.aaaYield.asOf : ''}`],
   ];
   $('kpis').innerHTML = k.map(([v, l]) => `<div class="card kpi"><div class="v">${v}</div><div class="l">${l}</div></div>`).join('');
 }
@@ -385,8 +415,9 @@ fetch('/api/data').then(r => r.json()).then(d => {
   $('warnings').innerHTML = (d.warnings || []).map(w => `<div class="warn">${w}</div>`).join('');
   [...new Set(ALL.map(s => s.sector))].sort().forEach(s => $('sector').insertAdjacentHTML('beforeend', `<option>${s}</option>`));
   $('tickers').innerHTML = ALL.filter(s => s.graham).map(s => `<option value="${s.t}">${s.n}</option>`).join('');
-  $('foot').innerHTML = `Sources: ${d.sources.quotes}; ${d.sources.fundamentals}; ${d.sources.tickers}. EPS is trailing twelve months where quarterly filings allow it, otherwise the latest fiscal year (marked FY). Book value per share = latest reported stockholders' equity ÷ shares implied by market cap. Foreign filers that report under IFRS (20-F/40-F) have no US-GAAP figures and show no Graham number. For research only. Not investment advice.`;
+  $('foot').innerHTML = `Sources: ${d.sources.quotes}; ${d.sources.fundamentals}; ${d.sources.tickers}. EPS is trailing twelve months where quarterly filings allow it, otherwise the latest fiscal year (marked FY). Book value per share = latest reported stockholders' equity ÷ shares implied by market cap. Graham value uses Graham's revised formula EPS × (8.5 + 2g) × 4.4 ÷ Y, where g is the historical EPS growth rate (compound, about 5 years of annual filings, capped to 0–15%) and Y is the Aaa corporate bond yield (${d.sources.aaaYield}). Past growth is only a stand-in for the future growth Graham intended. Foreign filers that report under IFRS (20-F/40-F) have no US-GAAP figures and show no Graham number. For research only. Not investment advice.`;
   renderKpis(d);
+  if (d.aaaYield?.value) $('cY').value = d.aaaYield.value;
   $('loading').hidden = true; $('app').hidden = false;
   calc(); applyFilters();
 }).catch(e => { $('loading').textContent = 'Could not load data: ' + e.message; });

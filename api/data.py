@@ -9,8 +9,11 @@ Public data sources (no API keys needed):
   * SEC EDGAR company_tickers    - ticker -> CIK map
   * SEC EDGAR XBRL "frames" API  - EPS and stockholders' equity for every filer,
                                    one call per concept per period
+  * FRED (St. Louis Fed)         - Moody's Aaa corporate bond yield
 
 Graham number = sqrt(22.5 x EPS x BVPS), defined only when EPS > 0 and BVPS > 0.
+Graham value  = EPS x (8.5 + 2g) x 4.4 / Y   (revised 1974 intrinsic-value formula)
+                g = EPS growth rate in %, Y = current Aaa corporate bond yield in %.
 
 Only the Python standard library is used, so no requirements.txt is needed.
 The response is cached on Vercel's CDN (s-maxage), so the slow build runs at
@@ -48,6 +51,16 @@ NASDAQ_URL = (
 )
 SEC_TICKERS_URL = "https://www.sec.gov/files/company_tickers_exchange.json"
 FRAME_URL = "https://data.sec.gov/api/xbrl/frames/{tax}/{tag}/{unit}/{period}.json"
+FRED_URL = "https://fred.stlouisfed.org/graph/fredgraph.csv?id={series}"
+
+# Graham's revised formula. g is the historical EPS growth (CAGR, in %), clamped
+# because the formula explodes with high growth; Graham himself warned against
+# growth assumptions above the mid-teens.
+GRAHAM_BASE_PE = 8.5
+GRAHAM_BASE_YIELD = 4.4  # Aaa yield when Graham published the revised formula
+GROWTH_MIN, GROWTH_MAX = 0.0, 15.0
+GROWTH_YEARS = 5  # target lookback for the EPS CAGR
+AAA_YIELD_ENV = os.environ.get("AAA_YIELD")  # e.g. "5.3" to skip the FRED lookup
 
 EPS_TAGS = ["EarningsPerShareDiluted", "EarningsPerShareBasic"]
 EQUITY_TAGS = [
@@ -59,18 +72,18 @@ EQUITY_TAGS = [
 # --------------------------------------------------------------------------- #
 # HTTP helpers
 # --------------------------------------------------------------------------- #
-def http_json(url: str, headers: dict, retries: int = 2):
-    """GET a URL and parse JSON. Returns None on 404."""
+def http_get(url: str, headers: dict, retries: int = 2, timeout: float = TIMEOUT):
+    """GET a URL and return the body bytes. Returns None on 404."""
     hdrs = {"Accept-Encoding": "gzip", **headers}
     last_err = None
     for attempt in range(retries + 1):
         try:
             req = urllib.request.Request(url, headers=hdrs)
-            with urllib.request.urlopen(req, timeout=TIMEOUT) as resp:
+            with urllib.request.urlopen(req, timeout=timeout) as resp:
                 raw = resp.read()
                 if resp.headers.get("Content-Encoding") == "gzip":
                     raw = gzip.decompress(raw)
-                return json.loads(raw)
+                return raw
         except urllib.error.HTTPError as e:
             if e.code == 404:
                 return None
@@ -83,6 +96,12 @@ def http_json(url: str, headers: dict, retries: int = 2):
             last_err = e
             time.sleep(0.5 * (attempt + 1))
     raise RuntimeError(f"{url}: {last_err}")
+
+
+def http_json(url: str, headers: dict, retries: int = 2):
+    """GET a URL and parse JSON. Returns None on 404."""
+    raw = http_get(url, headers, retries)
+    return None if raw is None else json.loads(raw)
 
 
 def sec_json(url: str):
@@ -151,7 +170,8 @@ def recent_quarters(today: date, n: int):
 
 def frame_plan(today: date):
     quarters = recent_quarters(today, 10)
-    years = [today.year, today.year - 1, today.year - 2]
+    # enough fiscal years for a ~5-year EPS growth rate
+    years = [today.year - i for i in range(GROWTH_YEARS + 2)]
     return {
         "annual": [f"CY{y}" for y in years],
         "quarterly": [f"CY{y}Q{q}" for y, q in quarters],
@@ -188,6 +208,29 @@ def ttm_from_facts(annuals, quarters):
             return a["val"], "FY", a["end"]
         total += q["val"] - prior[0]["val"]
     return total, "TTM", max(q["end"] for q in after)
+
+
+def eps_growth(annuals):
+    """
+    EPS compound annual growth rate in %, from the fiscal year closest to
+    GROWTH_YEARS before the latest one (2.5-6.5 years back) to the latest.
+    Only defined when both endpoints are positive. Returns (g, years) or None.
+    """
+    if len(annuals) < 2:
+        return None
+    a = max(annuals, key=lambda f: f["end"])
+    if a["val"] <= 0:
+        return None
+    best = None
+    for b in annuals:
+        span = (a["end"] - b["end"]).days / 365.25
+        if 2.5 <= span <= 6.5 and b["val"] > 0:
+            if best is None or abs(span - GROWTH_YEARS) < abs(best[1] - GROWTH_YEARS):
+                best = (b, span)
+    if not best:
+        return None
+    b, span = best
+    return ((a["val"] / b["val"]) ** (1 / span) - 1) * 100, span
 
 
 def load_fundamentals(today: date):
@@ -243,12 +286,16 @@ def load_fundamentals(today: date):
                     shares[cik] = (end, float(row["val"]))
 
     eps_out = {}
+    growth_out = {}  # cik -> (g %, years), from the same EPS tag as eps_out
     for cik, by_tag in eps.items():
         for tag in EPS_TAGS:  # diluted first
             if tag in by_tag:
                 res = ttm_from_facts(by_tag[tag]["annual"], by_tag[tag]["quarterly"])
                 if res:
                     eps_out[cik] = res
+                    g = eps_growth(by_tag[tag]["annual"])
+                    if g:
+                        growth_out[cik] = g
                     break
 
     eq_out = {}
@@ -258,7 +305,28 @@ def load_fundamentals(today: date):
                 eq_out[cik] = by_tag[tag]
                 break
 
-    return eps_out, eq_out, shares, plan, errors
+    return eps_out, growth_out, eq_out, shares, plan, errors
+
+
+# --------------------------------------------------------------------------- #
+# Aaa corporate bond yield (Y in Graham's formula)
+# --------------------------------------------------------------------------- #
+def load_aaa_yield():
+    """Latest Moody's Aaa corporate bond yield in %, as (value, as_of, source)."""
+    if AAA_YIELD_ENV:
+        return float(AAA_YIELD_ENV), None, "AAA_YIELD environment variable"
+    hdrs = {"User-Agent": BROWSER_UA, "Accept": "text/csv"}
+    last_err = None
+    for series in ("DAAA", "AAA"):  # daily, then monthly
+        try:
+            raw = http_get(FRED_URL.format(series=series), hdrs, retries=1, timeout=10)
+            rows = [ln.split(",") for ln in (raw or b"").decode().splitlines()[1:]]
+            vals = [(row[0], num(row[1])) for row in rows if len(row) == 2 and num(row[1])]
+            if vals:
+                return vals[-1][1], vals[-1][0], f"FRED {series} (Moody's Aaa corporate bond yield)"
+        except Exception as e:
+            last_err = e
+    raise RuntimeError(f"FRED Aaa yield unavailable: {last_err}")
 
 
 # --------------------------------------------------------------------------- #
@@ -303,17 +371,26 @@ def build_dataset(today: date | None = None):
     today = today or datetime.now(timezone.utc).date()
     warnings = []
 
-    with ThreadPoolExecutor(max_workers=3) as ex:
+    with ThreadPoolExecutor(max_workers=4) as ex:
         f_tick = ex.submit(load_sec_tickers)
         f_nas = ex.submit(load_nasdaq)
         f_fun = ex.submit(load_fundamentals, today)
+        f_aaa = ex.submit(load_aaa_yield)
         tickers = f_tick.result()
         try:
             quotes = f_nas.result()
         except Exception as e:
             quotes = []
             warnings.append(f"Nasdaq quotes unavailable ({str(e)[:120]}); showing SEC-listed Nasdaq companies without prices.")
-        eps, equity, shares_dei, plan, frame_errors = f_fun.result()
+        eps, growth, equity, shares_dei, plan, frame_errors = f_fun.result()
+        try:
+            aaa, aaa_date, aaa_source = f_aaa.result()
+        except Exception as e:
+            aaa, aaa_date, aaa_source = GRAHAM_BASE_YIELD, None, "fallback"
+            warnings.append(
+                f"Aaa bond yield unavailable ({str(e)[:120]}); Graham values use {GRAHAM_BASE_YIELD}%, "
+                "which reduces to Graham's original 1962 formula. Set AAA_YIELD to override."
+            )
 
     if frame_errors:
         warnings.append(f"{len(frame_errors)} SEC frame request(s) failed; some fundamentals may be missing.")
@@ -353,6 +430,14 @@ def build_dataset(today: date | None = None):
         pb = price / bvps if (price and bvps and bvps > 0) else None
         mos = (graham - price) / graham if (graham and price) else None
 
+        # Graham's revised intrinsic value: EPS x (8.5 + 2g) x 4.4 / Y
+        g_raw = growth.get(cik)
+        g = min(max(g_raw[0], GROWTH_MIN), GROWTH_MAX) if g_raw else None
+        value = None
+        if eps_v is not None and eps_v > 0 and g is not None:
+            value = eps_v * (GRAHAM_BASE_PE + 2 * g) * GRAHAM_BASE_YIELD / aaa
+        mos_v = (value - price) / value if (value and price) else None
+
         # Flag obviously broken combinations (share-class or unit mismatches).
         flag = None
         if graham and price and (price / graham < 0.05 or price / graham > 50):
@@ -367,6 +452,9 @@ def build_dataset(today: date | None = None):
                 "epsEnd": e[2].isoformat() if e else None,
                 "bvps": r(bvps, 3), "eqEnd": eq[0].isoformat() if eq else None,
                 "graham": r(graham), "mos": r(mos, 4),
+                "growth": r(g, 2), "growthRaw": r(g_raw[0], 2) if g_raw else None,
+                "growthYears": r(g_raw[1], 1) if g_raw else None,
+                "value": r(value), "mosValue": r(mos_v, 4),
                 "pe": r(pe), "pb": r(pb), "pexpb": r(pe * pb if (pe and pb) else None),
                 "flag": flag,
             }
@@ -380,6 +468,8 @@ def build_dataset(today: date | None = None):
         "withGraham": len(with_g),
         "belowGraham": len(below),
         "medianPriceToGraham": r(statistics.median([s["price"] / s["graham"] for s in with_g]), 3) if with_g else None,
+        "withValue": sum(1 for s in stocks if s["value"] and s["price"]),
+        "belowValue": sum(1 for s in stocks if s["value"] and s["price"] and s["price"] < s["value"]),
     }
 
     return {
@@ -387,11 +477,15 @@ def build_dataset(today: date | None = None):
         "buildSeconds": round(time.time() - t0, 1),
         "summary": summary,
         "periods": plan,
+        "aaaYield": {"value": r(aaa), "asOf": aaa_date, "source": aaa_source},
+        "valueFormula": {"basePE": GRAHAM_BASE_PE, "baseYield": GRAHAM_BASE_YIELD,
+                         "growthMin": GROWTH_MIN, "growthMax": GROWTH_MAX},
         "warnings": warnings,
         "sources": {
             "quotes": "Nasdaq stock screener (api.nasdaq.com), delayed",
             "fundamentals": "SEC EDGAR XBRL frames (data.sec.gov): EPS (diluted, else basic), stockholders' equity",
             "tickers": "SEC company_tickers_exchange.json",
+            "aaaYield": aaa_source,
         },
         "stocks": stocks,
     }

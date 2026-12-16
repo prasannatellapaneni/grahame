@@ -36,8 +36,11 @@ def install_mock():
         eps = rnd.lognormvariate(0.3, 1.1) * (1 if rnd.random() > 0.35 else -0.7)
         fair = math.sqrt(22.5 * max(eps, 0.01) * max(bvps, 0.5))
         price = fair * rnd.lognormvariate(0.6, 0.8)
+        growth = rnd.gauss(0.06, 0.09)  # yearly EPS growth
+        history = rnd.choice([2, 6, 6, 6])  # years of annual filings before 2025 (recent IPOs have few)
         cos.append(dict(t=t + str(i % 10) if i > 1500 else t, cik=100000 + i, shares=shares,
-                        bvps=bvps, eps=eps, price=price, sector=rnd.choice(sectors)))
+                        bvps=bvps, eps=eps, price=price, sector=rnd.choice(sectors),
+                        growth=growth, history=history))
 
     def nasdaq_json(url):
         rows = [{"symbol": c["t"], "name": f"{c['t'].title()} Holdings Inc. Common Stock",
@@ -66,9 +69,10 @@ def install_mock():
                 rows.append({"cik": c["cik"], "end": f"{y}-{end}", "val": c["bvps"] * c["shares"]})
             elif "Q" not in period:
                 y = int(period[2:])
-                if y >= 2026:
+                if y >= 2026 or 2025 - y > c["history"]:
                     continue
-                rows.append({"cik": c["cik"], "start": f"{y}-01-01", "end": f"{y}-12-31", "val": round(c["eps"] * (0.9 if y == 2024 else 1), 2)})
+                val = c["eps"] / (1 + c["growth"]) ** (2025 - y)
+                rows.append({"cik": c["cik"], "start": f"{y}-01-01", "end": f"{y}-12-31", "val": round(val, 2)})
             else:
                 y, q = int(period[2:6]), int(period[7])
                 if q == 4 or (y, q) > (2026, 3):
@@ -80,6 +84,7 @@ def install_mock():
 
     api.nasdaq_json = nasdaq_json
     api.sec_json = sec_json
+    api.load_aaa_yield = lambda: (5.25, "2026-12-15", "mock")
 
 
 CACHE = {}

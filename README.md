@@ -1,19 +1,28 @@
 # Graham Number Screener (Nasdaq)
 
 A small Vercel app that pulls every Nasdaq-listed stock, computes Benjamin Graham's
-number from public SEC filings, and shows the results on a dashboard:
+number and his growth-based intrinsic value from public SEC filings, and shows the
+results on a dashboard:
 
-- **Calculator**: type EPS, book value per share (BVPS) and price, or look up a ticker
+- **Calculator**: type EPS, book value per share (BVPS), price, growth and bond yield,
+  or look up a ticker
 - **Price vs Graham number** scatter chart (log scales; click a dot to load that stock)
 - **Top 20 margins of safety**, **median price ÷ Graham number by sector**, and a
   **distribution** chart
-- **Sortable table** with filters (sector, market cap, below-Graham only, Graham's
-  defensive screen of P/E ≤ 15 and P/B ≤ 1.5) and a **CSV download**
+- **Sortable table** with filters (sector, market cap, below Graham number or Graham
+  value, Graham's defensive screen of P/E ≤ 15 and P/B ≤ 1.5) and a **CSV download**
 
 ```
 Graham number    = √(22.5 × EPS × BVPS)          (only defined when EPS > 0 and BVPS > 0)
-Margin of safety = (Graham number − price) ÷ Graham number
+Graham value     = EPS × (8.5 + 2g) × 4.4 ÷ Y    (revised 1974 formula; only when EPS > 0)
+Margin of safety = (Graham number or value − price) ÷ (Graham number or value)
 ```
+
+The two answer different questions. The **Graham number** is the most a defensive
+investor should pay (22.5 = P/E 15 × P/B 1.5). The **Graham value** is an intrinsic
+value that rewards growth: 8.5 is the fair P/E for a no-growth company, `g` is the
+expected yearly EPS growth in %, 4.4 is the Aaa bond yield when Graham wrote it, and
+`Y` is today's Aaa yield.
 
 ## Data sources (all free and public, no API keys)
 
@@ -22,12 +31,21 @@ Margin of safety = (Graham number − price) ÷ Graham number
 | Prices, market cap, sector, industry | Nasdaq screener API (`api.nasdaq.com`): all Nasdaq stocks in one call, delayed quotes |
 | Ticker → SEC CIK | `sec.gov/files/company_tickers_exchange.json` |
 | EPS, stockholders' equity | SEC EDGAR XBRL **frames** API (`data.sec.gov`): one call returns a concept for every filer |
+| Aaa corporate bond yield (`Y`) | FRED series `DAAA` (daily), falling back to `AAA` (monthly) |
 
 - **EPS** is trailing twelve months (latest fiscal year + quarters since − same quarters
   a year earlier), using diluted EPS and falling back to basic. If the quarters
   aren't all there, it uses the latest fiscal year and the table marks it **FY**.
 - **BVPS** = latest reported stockholders' equity (parent) ÷ shares implied by
   market cap / price.
+- **g** = compound annual growth of fiscal-year EPS, from the year closest to 5 years
+  before the latest one (2.5–6.5 years back) to the latest. Both years must have
+  positive EPS. Graham meant *expected* growth over the next 7–10 years, so past growth is only a stand-in. It's
+  capped to **0–15%** (table tag **cap**) because the formula gets out of hand at high
+  growth. The calculator uses whatever `g` you type, with no cap.
+- **Y**: if FRED can't be reached, the app uses 4.4% and shows a warning. That turns
+  the formula into Graham's original `EPS × (8.5 + 2g)`. Set the `AAA_YIELD` env var
+  (e.g. `5.3`) to pin the yield and skip the lookup.
 - Rows where price and Graham number differ by more than 20×–50× are flagged
   **check**. These are usually share-class or reporting mismatches. They're hidden by default.
 
@@ -41,8 +59,8 @@ Margin of safety = (Graham number − price) ÷ Graham number
    The SEC requires a contact in the User-Agent header and may block requests without one.
 4. Deploy and open the URL.
 
-The first visit builds the dataset, which takes about 10–30 s (around 40 SEC requests
-plus one Nasdaq request). The response is cached on Vercel's CDN for 12 hours
+The first visit builds the dataset, which takes about 10–30 s (around 50 SEC requests
+plus one Nasdaq request and one FRED request). The response is cached on Vercel's CDN for 12 hours
 (`s-maxage`) and served stale while it refreshes, so later visits are instant.
 **No database is needed.** Change the cache time with the `CACHE_SECONDS` env var.
 
@@ -69,6 +87,9 @@ python api/data.py > data.json   # dump the dataset to a file
   the app still loads the SEC's list of Nasdaq companies with fundamentals but
   without prices, and shows a warning.
 - Per-share figures across multiple share classes (e.g. GOOG/GOOGL) are approximate.
+- **Growth across stock splits**: SEC frames return EPS as last reported. Older
+  years may not be adjusted for a later split, which distorts `g`. The 0–15% cap
+  limits the damage, but check `g` before trusting a Graham value.
 - For research only. This is not investment advice.
 
 ## Files
